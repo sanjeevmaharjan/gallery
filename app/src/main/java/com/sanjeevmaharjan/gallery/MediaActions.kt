@@ -30,6 +30,14 @@ object MediaActions {
             )
         } else null
 
+    /** API 30+ consent request to permanently delete (e.g. from trash). */
+    fun deleteRequest(context: Context, items: List<MediaItem>): PendingIntent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            MediaStore.createDeleteRequest(
+                context.contentResolver, items.map { it.uri }
+            )
+        } else null
+
     /** API 30+ consent request to modify (rename/move) items. */
     fun writeRequest(context: Context, items: List<MediaItem>): PendingIntent? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -57,6 +58,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,6 +83,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,9 +101,13 @@ import android.widget.VideoView
 /** Simple in-app navigation: tabs -> folder grid -> viewer, plus tools. */
 sealed interface Screen {
     data object Photos : Screen
+    /** Generalized second tab: Folders, Favorites, Vault, Trash, Settings. */
+    data object Library : Screen
     data object Folders : Screen
     data object Favorites : Screen
     data object Vault : Screen
+    data object Trash : Screen
+    data object Settings : Screen
     data class FolderGrid(val folder: MediaFolder) : Screen
     data class Viewer(
         val items: List<MediaItem>,
@@ -123,11 +131,21 @@ fun GalleryApp(
     val store = remember { GalleryStore(context) }
     val vault = remember { Vault(context) }
 
+    var settings by remember { mutableStateOf(store.settings) }
+    fun updateSettings(new: GallerySettings) {
+        settings = new
+        store.settings = new
+    }
+    // Thumbnail cache follows the size setting (also first configure).
+    LaunchedEffect(settings.thumbnailCacheMb) {
+        ThumbnailCache.configure(context, settings.thumbnailCacheMb)
+    }
+
     var screen by remember { mutableStateOf<Screen>(Screen.Photos) }
     var favorites by remember { mutableStateOf(store.favorites) }
     var hiddenBucketIds by remember { mutableStateOf(store.hiddenBucketIds) }
     var query by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf(SortOption.DATE_NEWEST_AT_BOTTOM) }
+    var sort by remember { mutableStateOf(settings.defaultSort) }
     var showTools by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -138,6 +156,10 @@ fun GalleryApp(
         mutableStateOf<Pair<TransferMode, List<MediaItem>>?>(null)
     }
     var renameTarget by remember { mutableStateOf<MediaItem?>(null) }
+    // Delete confirmation (Settings > Confirm before delete).
+    var pendingDelete by remember {
+        mutableStateOf<Pair<List<MediaItem>, () -> Unit>?>(null)
+    }
 
     // Scroll positions live HERE, above the tab switch, so switching tabs
     // (or opening the viewer and coming back) does not dispose them and
@@ -153,6 +175,9 @@ fun GalleryApp(
         LazyGridState()
     }
     val vaultGridState = rememberSaveable(saver = LazyGridState.Saver) {
+        LazyGridState()
+    }
+    val trashGridState = rememberSaveable(saver = LazyGridState.Saver) {
         LazyGridState()
     }
     // One scroll state per folder grid, kept for the session.
@@ -230,6 +255,17 @@ fun GalleryApp(
         }
     }
 
+    /** Trash [items], honoring the confirm-before-delete setting. */
+    fun confirmTrash(items: List<MediaItem>, after: () -> Unit = {}) {
+        if (items.isEmpty()) return
+        if (settings.confirmBeforeDelete) {
+            pendingDelete = items to after
+        } else {
+            requestTrash(items)
+            after()
+        }
+    }
+
     /** Run a rename/move, asking for write consent first on Android 11+. */
     fun withWriteConsent(items: List<MediaItem>, action: () -> Unit) {
         val pending = MediaActions.writeRequest(context, items)
@@ -279,11 +315,15 @@ fun GalleryApp(
                 is Screen.Slideshow -> current.back
                 is Screen.Editor -> current.back
                 is Screen.FolderGrid -> Screen.Folders
+                // Library sub-screens go back to Library; Library to Photos.
+                is Screen.Folders, is Screen.Favorites, is Screen.Vault,
+                is Screen.Trash, is Screen.Settings -> Screen.Library
                 else -> Screen.Photos
             }
         }
     }
 
+    CompositionLocalProvider(LocalGallerySettings provides settings) {
     Box(Modifier.fillMaxSize()) {
         when (val current = screen) {
             is Screen.Photos -> MasonryScreen(
@@ -329,6 +369,44 @@ fun GalleryApp(
                 onReload = onReload
             )
 
+            is Screen.Library -> LibraryScreen(
+                folderCount = shownFolders.size,
+                favoriteCount = favoriteItems.size,
+                onOpenFolders = { screen = Screen.Folders },
+                onOpenFavorites = { screen = Screen.Favorites },
+                onOpenVault = { screen = Screen.Vault },
+                onOpenTrash = { screen = Screen.Trash },
+                onOpenSettings = { screen = Screen.Settings }
+            )
+
+            is Screen.Trash -> TrashScreen(
+                gridState = trashGridState,
+                onBack = { screen = Screen.Library },
+                onNotice = ::showNotice,
+                onReload = onReload
+            )
+
+            is Screen.Settings -> SettingsScreen(
+                settings = settings,
+                onSettingsChange = { new ->
+                    val sortChanged = new.defaultSort != settings.defaultSort
+                    updateSettings(new)
+                    if (sortChanged) sort = new.defaultSort
+                },
+                onReset = {
+                    store.resetSettings()
+                    val defaults = GallerySettings()
+                    settings = defaults
+                    sort = defaults.defaultSort
+                    showNotice("Settings reset to defaults")
+                },
+                photoCount = allItemsRaw.count { !it.isVideo },
+                videoCount = allItemsRaw.count { it.isVideo },
+                totalSizeBytes = allItemsRaw.sumOf { it.sizeBytes },
+                onBack = { screen = Screen.Library },
+                onNotice = ::showNotice
+            )
+
             is Screen.FolderGrid -> PhotoGridScreen(
                 folder = current.folder,
                 gridState = folderGridStates.getOrPut(current.folder.bucketId) {
@@ -352,8 +430,7 @@ fun GalleryApp(
                 onBack = { screen = current.back },
                 onToggleFavorite = ::toggleFavorite,
                 onDelete = { item ->
-                    requestTrash(listOf(item))
-                    screen = current.back
+                    confirmTrash(listOf(item)) { screen = current.back }
                 },
                 onRename = { renameTarget = it },
                 onTransfer = { mode, item -> transfer = mode to listOf(item) },
@@ -368,6 +445,7 @@ fun GalleryApp(
 
             is Screen.Slideshow -> SlideshowScreen(
                 items = current.items,
+                intervalSeconds = settings.slideshowSeconds,
                 onClose = { screen = current.back }
             )
 
@@ -383,24 +461,21 @@ fun GalleryApp(
             )
         }
 
-        // Floating tab pill on the four tab screens only (no header line).
+        // Floating 2-tab pill: Photos | Library (no header line). Shown on
+        // Photos, Library, and Library sub-screens (Library selected).
         val tab = when (screen) {
             is Screen.Photos -> "Photos"
-            is Screen.Folders -> "Folders"
-            is Screen.Favorites -> "Favorites"
-            is Screen.Vault -> "Vault"
+            is Screen.Library, is Screen.Folders, is Screen.Favorites,
+            is Screen.Vault, is Screen.Trash, is Screen.Settings -> "Library"
             else -> null
         }
         if (tab != null && selection.isEmpty()) {
             FloatingTabs(selected = tab) { chosen ->
-                screen = when (chosen) {
-                    "Folders" -> Screen.Folders
-                    "Favorites" -> Screen.Favorites
-                    "Vault" -> Screen.Vault
-                    else -> Screen.Photos
-                }
+                screen = if (chosen == "Library") {
+                    Screen.Library
+                } else Screen.Photos
             }
-            if (tab == "Photos" || tab == "Favorites") {
+            if (screen is Screen.Photos || screen is Screen.Favorites) {
                 Box(
                     Modifier.fillMaxSize().topBarInsets().padding(12.dp),
                     contentAlignment = Alignment.TopEnd
@@ -423,7 +498,7 @@ fun GalleryApp(
                 onMove = { transfer = TransferMode.MOVE to selectedItems },
                 onCopy = { transfer = TransferMode.COPY to selectedItems },
                 onVault = { addToVault(selectedItems) },
-                onDelete = { requestTrash(selectedItems) },
+                onDelete = { confirmTrash(selectedItems) },
                 onDone = { selection = emptySet() }
             )
         }
@@ -518,6 +593,52 @@ fun GalleryApp(
             )
         }
 
+        // Confirm-before-delete dialog (setting, on by default).
+        pendingDelete?.let { (items, after) ->
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
+                    .screenInsets(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    Modifier
+                        .padding(24.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(GalleryColors.Surface)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    BasicText(
+                        if (items.size == 1) {
+                            "Move \"${items.first().name}\" to trash?"
+                        } else "Move ${items.size} items to trash?",
+                        style = GalleryType.Title
+                    )
+                    BasicText(
+                        "Android keeps trashed items about 30 days; " +
+                            "restore them from Library > Trash.",
+                        style = GalleryType.Caption
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionButton(
+                            "Cancel", iconRes = R.drawable.ic_x,
+                            alwaysLabel = true
+                        ) { pendingDelete = null }
+                        ActionButton(
+                            "Move to trash",
+                            color = GalleryColors.Danger,
+                            iconRes = R.drawable.ic_trash,
+                            alwaysLabel = true
+                        ) {
+                            pendingDelete = null
+                            requestTrash(items)
+                            after()
+                        }
+                    }
+                }
+            }
+        }
+
         // Notice toast with optional Undo (trash restore).
         notice?.let { text ->
             Row(
@@ -549,6 +670,7 @@ fun GalleryApp(
             }
         }
     }
+    }
 }
 
 
@@ -565,8 +687,9 @@ fun Modifier.screenInsets(): Modifier = this.safeDrawingPadding()
 /**
  * Lucide icon (vendored vector drawables in res/drawable, ISC/MIT — see
  * NOTICE). Single icon library for the whole app; no Material icons.
- * Always paired with a text label in bars/pills; icon-only only for small
- * badges. Tint follows the label color.
+ * Tint follows the label color. Whether bars/pills also show the text
+ * label is a user setting (Settings > Icon labels, off by default);
+ * Library/Settings list rows are always labeled.
  */
 @Composable
 fun GalleryIcon(
@@ -585,7 +708,7 @@ fun GalleryIcon(
 
 /** Small video badge: play icon + duration, overlaid on thumbnails. */
 @Composable
-private fun VideoBadge(durationMillis: Long, modifier: Modifier = Modifier) {
+fun VideoBadge(durationMillis: Long, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .background(Color.Black.copy(alpha = 0.55f))
@@ -606,7 +729,7 @@ private fun VideoBadge(durationMillis: Long, modifier: Modifier = Modifier) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun TopBar(
+fun TopBar(
     title: String,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
@@ -635,27 +758,43 @@ private fun TopBar(
     }
 }
 
-/** A clearly visible, labeled button: Lucide icon + label, never icon-only. */
+/**
+ * Action button: Lucide icon, plus its text label when the Icon labels
+ * setting is on (off by default) or [alwaysLabel] (dialogs/panels/list
+ * rows, where the label is the content). Icon-only buttons keep a >=48dp
+ * touch target and carry the label as content description for TalkBack.
+ * Buttons without an icon always show their label (nothing else to show).
+ */
 @Composable
-private fun ActionButton(
+fun ActionButton(
     label: String,
     color: Color = GalleryColors.TextPrimary,
     iconRes: Int? = null,
+    alwaysLabel: Boolean = false,
     onClick: () -> Unit
 ) {
+    val settings = LocalGallerySettings.current
+    val showLabel = alwaysLabel || settings.showIconLabels || iconRes == null
     Row(
         modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(GalleryColors.SurfacePressed)
+            .semantics { contentDescription = label }
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
     ) {
         if (iconRes != null) {
-            GalleryIcon(iconRes, contentDescription = null, tint = color)
+            GalleryIcon(
+                iconRes, contentDescription = null, tint = color,
+                size = settings.iconSize.dp.dp
+            )
         }
-        BasicText(label, style = GalleryType.Button.copy(color = color))
+        if (showLabel) {
+            BasicText(label, style = GalleryType.Button.copy(color = color))
+        }
     }
 }
 
@@ -684,9 +823,7 @@ private fun FloatingTabs(selected: String, onSelect: (String) -> Unit) {
         ) {
             listOf(
                 "Photos" to R.drawable.ic_image,
-                "Folders" to R.drawable.ic_folder,
-                "Favorites" to R.drawable.ic_heart,
-                "Vault" to R.drawable.ic_lock
+                "Library" to R.drawable.ic_library
             ).forEach { (label, iconRes) ->
                 TabPill(label, iconRes, selected = label == selected) {
                     onSelect(label)
@@ -703,24 +840,32 @@ private fun TabPill(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val settings = LocalGallerySettings.current
     val contentColor =
         if (selected) GalleryColors.Background else GalleryColors.TextPrimary
     Row(
         modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (selected) GalleryColors.Accent else Color.Transparent)
+            .semantics { contentDescription = label }
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
     ) {
-        GalleryIcon(iconRes, contentDescription = null, tint = contentColor, size = 16.dp)
-        BasicText(label, style = GalleryType.Button.copy(color = contentColor))
+        GalleryIcon(
+            iconRes, contentDescription = null, tint = contentColor,
+            size = settings.iconSize.dp.dp
+        )
+        if (settings.showIconLabels) {
+            BasicText(label, style = GalleryType.Button.copy(color = contentColor))
+        }
     }
 }
 
 @Composable
-private fun SelectionBadge() {
+fun SelectionBadge() {
     Box(
         Modifier
             .fillMaxSize()
@@ -877,8 +1022,9 @@ private fun MasonryScreen(
             // Result: the list reads in ascending date order top -> bottom,
             // the first view shows the newest photos, and scrolling up
             // goes back in time. New photos extend the list downwards.
+            val settings = LocalGallerySettings.current
             LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Adaptive(120.dp),
+                columns = StaggeredGridCells.Adaptive(settings.gridDensity.minCellDp.dp),
                 state = gridState,
                 modifier = Modifier.fillMaxSize(),
                 reverseLayout = true,
@@ -906,7 +1052,7 @@ private fun MasonryScreen(
                         if (item.key() in selected) {
                             SelectionBadge()
                         }
-                        if (item.isVideo) {
+                        if (item.isVideo && settings.showVideoBadges) {
                             VideoBadge(
                                 item.durationMillis,
                                 modifier = Modifier.align(Alignment.BottomStart)
@@ -1048,6 +1194,7 @@ private fun PhotoGridScreen(
     onToggleSelect: (MediaItem) -> Unit,
     onOpen: (Int) -> Unit
 ) {
+    val settings = LocalGallerySettings.current
     Column(Modifier.fillMaxSize()) {
         TopBar(title = folder.name, subtitle = "${folder.count} items", onBack = onBack)
         Box(Modifier.fillMaxSize().bottomBarInsets()) {
@@ -1077,7 +1224,7 @@ private fun PhotoGridScreen(
                     if (item.key() in selected) {
                         SelectionBadge()
                     }
-                    if (item.isVideo) {
+                    if (item.isVideo && settings.showVideoBadges) {
                         VideoBadge(
                             item.durationMillis,
                             modifier = Modifier.align(Alignment.BottomStart)
@@ -1331,7 +1478,7 @@ private fun ZoomableImage(
     onLongPress: () -> Unit,
     onVerticalSwipe: (totalDragY: Float, thresholdPx: Float) -> Unit
 ) {
-    val bitmap by rememberBitmap(item.uri, maxDimension = 2048)
+    val bitmap by rememberBitmap(item, maxDimension = 2048)
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
 
@@ -1516,7 +1663,7 @@ private fun ToolsPanel(
                     )
                     BasicText("Search / Sort / Hide", style = GalleryType.Title)
                 }
-                ActionButton("Close", iconRes = R.drawable.ic_x, onClick = onClose)
+                ActionButton("Close", iconRes = R.drawable.ic_x, onClick = onClose, alwaysLabel = true)
             }
             LabeledTextField(
                 value = query,
@@ -1543,10 +1690,11 @@ private fun ToolsPanel(
                     iconRes = if (option == sort) {
                         R.drawable.ic_check
                     } else R.drawable.ic_circle,
+                    alwaysLabel = true,
                     onClick = { onSortChange(option) }
                 )
             }
-            ActionButton("Start slideshow", iconRes = R.drawable.ic_slideshow, onClick = onSlideshow)
+            ActionButton("Start slideshow", iconRes = R.drawable.ic_slideshow, onClick = onSlideshow, alwaysLabel = true)
             BasicText(
                 "Hide folders (excluded from Photos and Folders)",
                 style = GalleryType.Button
@@ -1559,6 +1707,7 @@ private fun ToolsPanel(
                     iconRes = if (hidden) {
                         R.drawable.ic_eye_off
                     } else R.drawable.ic_eye,
+                    alwaysLabel = true,
                     onClick = { onToggleHidden(folder.bucketId) }
                 )
             }
@@ -1596,10 +1745,10 @@ private fun DestinationPicker(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BasicText(title, style = GalleryType.Title)
-                ActionButton("Cancel", iconRes = R.drawable.ic_x, onClick = onCancel)
+                ActionButton("Cancel", iconRes = R.drawable.ic_x, onClick = onCancel, alwaysLabel = true)
             }
             knownPaths.forEach { path ->
-                ActionButton(path, iconRes = R.drawable.ic_folder) { onPick(path) }
+                ActionButton(path, iconRes = R.drawable.ic_folder, alwaysLabel = true) { onPick(path) }
             }
             LabeledTextField(
                 value = newFolder,
@@ -1607,7 +1756,7 @@ private fun DestinationPicker(
                 placeholder = "New folder name under Pictures/…",
                 modifier = Modifier.fillMaxWidth()
             )
-            ActionButton("Use new folder", iconRes = R.drawable.ic_folder_plus) {
+            ActionButton("Use new folder", iconRes = R.drawable.ic_folder_plus, alwaysLabel = true) {
                 if (newFolder.isNotBlank()) {
                     onPick(destinationRelativePath(newFolder))
                 }
@@ -1647,8 +1796,8 @@ private fun RenameDialog(
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton("Cancel", iconRes = R.drawable.ic_x, onClick = onCancel)
-                ActionButton("Rename", iconRes = R.drawable.ic_check) { onConfirm(name) }
+                ActionButton("Cancel", iconRes = R.drawable.ic_x, onClick = onCancel, alwaysLabel = true)
+                ActionButton("Rename", iconRes = R.drawable.ic_check, alwaysLabel = true) { onConfirm(name) }
             }
         }
     }
@@ -1666,16 +1815,20 @@ private fun VideoPlayer(
     onLongPress: () -> Unit,
     onVerticalSwipe: (totalDragY: Float, thresholdPx: Float) -> Unit
 ) {
+    val autoplay = LocalGallerySettings.current.videoAutoplay
     var playing by remember(item.uri) { mutableStateOf(false) }
     var videoView by remember { mutableStateOf<VideoView?>(null) }
 
     DisposableEffect(item.uri) {
         onDispose { videoView?.stopPlayback() }
     }
-    LaunchedEffect(isCurrent) {
+    LaunchedEffect(isCurrent, autoplay) {
         if (!isCurrent) {
             videoView?.pause()
             playing = false
+        } else if (autoplay) {
+            videoView?.start()
+            playing = true
         }
     }
 
@@ -1684,7 +1837,11 @@ private fun VideoPlayer(
             factory = { ctx ->
                 VideoView(ctx).apply {
                     setVideoURI(item.uri)
-                    setOnPreparedListener { seekTo(1) }
+                    setOnPreparedListener {
+                        if (autoplay && isCurrent) {
+                            start(); playing = true
+                        } else seekTo(1)
+                    }
                     setOnCompletionListener { playing = false }
                     videoView = this
                 }
@@ -1727,7 +1884,7 @@ private fun VideoPlayer(
                 .padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ActionButton("-10s", iconRes = R.drawable.ic_rewind) {
+            ActionButton("-10s", iconRes = R.drawable.ic_rewind, alwaysLabel = true) {
                 videoView?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) }
             }
             ActionButton(
@@ -1741,7 +1898,7 @@ private fun VideoPlayer(
                     view.start(); playing = true
                 }
             }
-            ActionButton("+10s", iconRes = R.drawable.ic_fast_forward) {
+            ActionButton("+10s", iconRes = R.drawable.ic_fast_forward, alwaysLabel = true) {
                 videoView?.let { it.seekTo(it.currentPosition + 10_000) }
             }
         }
@@ -1753,7 +1910,11 @@ private fun VideoPlayer(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun SlideshowScreen(items: List<MediaItem>, onClose: () -> Unit) {
+private fun SlideshowScreen(
+    items: List<MediaItem>,
+    intervalSeconds: Int = 3,
+    onClose: () -> Unit
+) {
     var index by remember { mutableStateOf(0) }
     var playing by remember { mutableStateOf(true) }
     if (items.isEmpty()) {
@@ -1761,9 +1922,9 @@ private fun SlideshowScreen(items: List<MediaItem>, onClose: () -> Unit) {
         return
     }
     val item = items[index.coerceIn(0, items.lastIndex)]
-    LaunchedEffect(index, playing) {
+    LaunchedEffect(index, playing, intervalSeconds) {
         if (playing) {
-            kotlinx.coroutines.delay(3000)
+            kotlinx.coroutines.delay(intervalSeconds * 1000L)
             index = nextSlideshowIndex(index, items.size)
         }
     }
@@ -1777,7 +1938,7 @@ private fun SlideshowScreen(items: List<MediaItem>, onClose: () -> Unit) {
             if (item.isVideo) {
                 MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
             } else {
-                val bitmap by rememberBitmap(item.uri, maxDimension = 2048)
+                val bitmap by rememberBitmap(item, maxDimension = 2048)
                 bitmap?.let { bmp ->
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -1806,7 +1967,7 @@ private fun SlideshowScreen(items: List<MediaItem>, onClose: () -> Unit) {
             ActionButton("Next", iconRes = R.drawable.ic_skip_forward) {
                 index = nextSlideshowIndex(index, items.size)
             }
-            ActionButton("Close", iconRes = R.drawable.ic_x, onClick = onClose)
+            ActionButton("Close", iconRes = R.drawable.ic_x, onClick = onClose, alwaysLabel = true)
         }
     }
 }
@@ -1825,7 +1986,7 @@ private fun EditorScreen(
 ) {
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val bitmap by rememberBitmap(item.uri, maxDimension = 2048)
+    val bitmap by rememberBitmap(item, maxDimension = 2048)
     var quarterTurns by remember(item.uri) { mutableStateOf(0) }
     var straightenDegrees by remember(item.uri) { mutableFloatStateOf(0f) }
     var cropAspect by remember(item.uri) { mutableStateOf<Float?>(null) }
@@ -1869,14 +2030,14 @@ private fun EditorScreen(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ActionButton("Rotate 90°", iconRes = R.drawable.ic_rotate_cw) { quarterTurns = (quarterTurns + 1) % 4 }
-                ActionButton("Straighten -1°", iconRes = R.drawable.ic_rotate_ccw) {
+                ActionButton("Rotate 90°", iconRes = R.drawable.ic_rotate_cw, alwaysLabel = true) { quarterTurns = (quarterTurns + 1) % 4 }
+                ActionButton("Straighten -1°", iconRes = R.drawable.ic_rotate_ccw, alwaysLabel = true) {
                     straightenDegrees = (straightenDegrees - 1f).coerceAtLeast(-15f)
                 }
-                ActionButton("Straighten +1°", iconRes = R.drawable.ic_rotate_cw) {
+                ActionButton("Straighten +1°", iconRes = R.drawable.ic_rotate_cw, alwaysLabel = true) {
                     straightenDegrees = (straightenDegrees + 1f).coerceAtMost(15f)
                 }
-                ActionButton("Reset", iconRes = R.drawable.ic_undo) {
+                ActionButton("Reset", iconRes = R.drawable.ic_undo, alwaysLabel = true) {
                     quarterTurns = 0; straightenDegrees = 0f; cropAspect = null
                 }
             }
@@ -1884,11 +2045,11 @@ private fun EditorScreen(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ActionButton("Crop: Full", iconRes = R.drawable.ic_crop) { cropAspect = null }
-                ActionButton("Crop: Square", iconRes = R.drawable.ic_crop) { cropAspect = 1f }
-                ActionButton("Crop: 4:3", iconRes = R.drawable.ic_crop) { cropAspect = 4f / 3f }
-                ActionButton("Crop: 3:4", iconRes = R.drawable.ic_crop) { cropAspect = 3f / 4f }
-                ActionButton("Crop: 16:9", iconRes = R.drawable.ic_crop) { cropAspect = 16f / 9f }
+                ActionButton("Crop: Full", iconRes = R.drawable.ic_crop, alwaysLabel = true) { cropAspect = null }
+                ActionButton("Crop: Square", iconRes = R.drawable.ic_crop, alwaysLabel = true) { cropAspect = 1f }
+                ActionButton("Crop: 4:3", iconRes = R.drawable.ic_crop, alwaysLabel = true) { cropAspect = 4f / 3f }
+                ActionButton("Crop: 3:4", iconRes = R.drawable.ic_crop, alwaysLabel = true) { cropAspect = 3f / 4f }
+                ActionButton("Crop: 16:9", iconRes = R.drawable.ic_crop, alwaysLabel = true) { cropAspect = 16f / 9f }
             }
             BasicText(
                 "Straighten: ${straightenDegrees.toInt()}° — saves a copy, " +
@@ -2191,12 +2352,12 @@ private fun VaultThumbnail(
 
 
 // ---------------------------------------------------------------------------
-// Image loading (no Coil/Glide yet — keep dependencies minimal for now)
+// Image loading: own memory+disk thumbnail cache, no image library
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun MediaThumbnail(item: MediaItem, modifier: Modifier = Modifier) {
-    val bitmap by rememberBitmap(item.uri, maxDimension = 512)
+fun MediaThumbnail(item: MediaItem, modifier: Modifier = Modifier) {
+    val bitmap by rememberBitmap(item, maxDimension = 512)
     val bmp = bitmap
     if (bmp != null) {
         Image(
@@ -2210,12 +2371,28 @@ private fun MediaThumbnail(item: MediaItem, modifier: Modifier = Modifier) {
     }
 }
 
-/** Loads a downscaled bitmap off the main thread. */
+/**
+ * Loads a downscaled bitmap off the main thread, through [ThumbnailCache]
+ * (memory LRU + capped disk cache for thumbnails; viewer-size is
+ * memory-only). Cache misses fall back to the MediaStore load below.
+ */
 @Composable
-private fun rememberBitmap(uri: Uri, maxDimension: Int): androidx.compose.runtime.State<Bitmap?> {
+private fun rememberBitmap(
+    item: MediaItem,
+    maxDimension: Int
+): androidx.compose.runtime.State<Bitmap?> {
     val appContext = LocalContext.current.applicationContext
-    return produceState<Bitmap?>(initialValue = null, uri, maxDimension) {
-        value = withContext(Dispatchers.IO) { loadBitmap(appContext, uri, maxDimension) }
+    val cacheMb = LocalGallerySettings.current.thumbnailCacheMb
+    return produceState<Bitmap?>(
+        initialValue = null, item.uri, item.sizeBytes, maxDimension
+    ) {
+        value = withContext(Dispatchers.IO) {
+            ThumbnailCache.configure(appContext, cacheMb)
+            val key = item.thumbnailKey(maxDimension)
+            ThumbnailCache.get(key, maxDimension) ?: loadBitmap(
+                appContext, item.uri, maxDimension
+            )?.also { ThumbnailCache.put(key, maxDimension, it) }
+        }
     }
 }
 
@@ -2245,7 +2422,7 @@ private fun loadBitmap(context: Context, uri: Uri, maxDimension: Int): Bitmap? =
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun EmptyMessage(text: String) {
+fun EmptyMessage(text: String) {
     Box(
         Modifier.fillMaxSize().screenInsets().padding(24.dp),
         contentAlignment = Alignment.Center

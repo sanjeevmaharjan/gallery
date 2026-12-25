@@ -3,7 +3,7 @@
 A personal Android gallery app, built because the existing ones are bad:
 bloated, ad-filled, cloud-pushing, or hiding every control in a menu.
 
-Masonry first, folders a floating tab away. Fast. Offline. Yours.
+Masonry first, everything else in Library. Fast. Offline. Yours.
 
 ## Design principles
 
@@ -15,14 +15,16 @@ Masonry first, folders a floating tab away. Fast. Offline. Yours.
   everything in ascending date order (oldest top, newest bottom, scroll up
   for older). Photos / Folders / Favorites / Vault is a small floating pill
   overlaid at the bottom — no header line eating photo space.
-- **Visible controls.** Actions are labeled buttons in a bottom bar
-  (Share / Favorite / Info / Delete), not mystery icons buried in overflow
-  menus or long-presses.
+- **Visible controls.** Actions are buttons in a bottom bar (Share /
+  Favorite / Info / Delete), not mystery icons buried in overflow menus or
+  long-presses. Icon labels are a setting, off by default for a clean look;
+  Library/Settings lists are always labeled.
 - **One icon library: Lucide.** All icons are [Lucide](https://lucide.dev)
   (ISC/MIT, see `NOTICE`), vendored as vector drawables in
   `res/drawable/ic_*.xml` — no Material icons, no icon-font dependency.
-  Icons always sit next to their text label in bars and pills; icon-only
-  is reserved for small badges (video, selection check).
+  Icon size (small/medium/large) and icon labels (on/off, off by default)
+  are settings; icon-only buttons keep 48dp touch targets and content
+  descriptions.
 - **Edge-to-edge done right.** targetSdk 35 draws under the status and
   navigation bars; every screen uses the shared `topBarInsets()` /
   `bottomBarInsets()` / `screenInsets()` helpers so no title bar overlaps
@@ -32,14 +34,16 @@ Masonry first, folders a floating tab away. Fast. Offline. Yours.
 - **Fast and local.** MediaStore queries + downscaled thumbnails, nothing
   phoning home, no background AI indexing.
 
-## What works today (v0.2.0)
+## What works today (v0.3.0)
 
 - Permission flow (Android 13+ granular media permissions, limited-access
   "selected photos" on Android 14+, legacy fallback)
 - Masonry home screen (all photos/videos, ascending date, newest at bottom,
-  scroll up for older), floating Photos/Folders/Favorites/Vault tab pill.
-  Scroll position is kept per tab (and per folder, and when returning from
-  the viewer) instead of resetting when you switch away and back.
+  scroll up for older) and a two-tab floating pill: Photos | Library.
+  Library holds Folders, Favorites, Vault, Trash, and Settings as large
+  labeled rows with counts. Scroll position is kept per screen (and per
+  folder, and when returning from the viewer). Back from a Library
+  sub-screen returns to Library; back from Library returns to Photos.
 - Fast-scroll bar on the right edge of the grids: invisible when idle,
   fades in while scrolling, drag the thumb (or tap the track) to jump.
   The bubble label follows the sort — month/year when sorted by date,
@@ -59,7 +63,7 @@ Masonry first, folders a floating tab away. Fast. Offline. Yours.
   Share, Favorite, Info (incl. EXIF camera/ISO/aperture/exposure/focal
   length/date; GPS only if Android exposes it), Edit, Rename, Move, Copy,
   Vault, Slideshow, Delete
-- Favorites: persisted locally, own tab
+- Favorites: persisted locally, under Library
 - Delete with trash: Android 11+ system trash consent, Undo restores;
   pre-Android-11 falls back to direct delete
 - Multi-select: long-press in masonry/folder grid, then Share / Favorite /
@@ -77,12 +81,27 @@ Masonry first, folders a floating tab away. Fast. Offline. Yours.
 - Basic editor: rotate 90°, straighten ±15°, center-crop presets
   (Full/Square/4:3/3:4/16:9), saves a copy to Pictures/GalleryEdited.
   No free-form crop handles or filters yet.
-- Slideshow: 3s auto-advance, Pause/Play, Prev/Next
+- Trash (Library): Android 11+ trashed items with counts, tap to select,
+  Restore, Delete forever, Empty trash — all through the system consent
+  dialogs. Below Android 11 it explains itself instead of pretending.
+- Settings (Library), persisted and applied live: icon size
+  (small/medium/large), icon labels on/off (off by default), grid density
+  (compact/comfortable/large), video duration badges, default sort,
+  slideshow interval (2/3/5/10s), video autoplay, confirm before delete,
+  thumbnail cache size (100/250/500 MB) with on-disk size + Clear cache,
+  About (version, photo/video counts, total size, privacy note), and
+  Reset settings to defaults.
+- Thumbnail cache: in-memory LRU plus a size-capped disk cache
+  (cacheDir/thumbnails, oldest-first eviction) for thumbnails; viewer-size
+  bitmaps are memory-only. Keys include file size/date so edited files
+  do not show stale thumbnails.
+- Slideshow: auto-advance at the settings interval, Pause/Play, Prev/Next
 - Adaptive launcher icon (vector masonry tiles)
 - Unit tests for folder grouping, sorting, search, selection, favorites,
   hidden folders, rename validation, slideshow, crop math, fast-scroll
-  thumb mapping (incl. the reversed masonry), bubble labels, and the
-  viewer swipe map
+  thumb mapping (incl. the reversed masonry), bubble labels, the viewer
+  swipe map, settings defaults/round-trip, and thumbnail cache
+  key/eviction logic
 
 ## Building
 
