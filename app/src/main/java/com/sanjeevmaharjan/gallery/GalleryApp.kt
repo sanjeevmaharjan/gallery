@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.util.Size
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,6 +70,14 @@ fun GalleryApp(
     loading: Boolean
 ) {
     var screen by remember { mutableStateOf<Screen>(Screen.Folders) }
+
+    // System back walks up one level instead of exiting the app.
+    BackHandler(enabled = screen !is Screen.Folders) {
+        screen = when (val current = screen) {
+            is Screen.Viewer -> Screen.FolderGrid(current.folder)
+            else -> Screen.Folders
+        }
+    }
 
     when (val current = screen) {
         is Screen.Folders -> FolderListScreen(
@@ -245,6 +254,7 @@ private fun ViewerScreen(
     val pagerState = rememberPagerState(initialPage = startIndex) { folder.items.size }
     val current = folder.items[pagerState.currentPage]
     var showInfo by remember { mutableStateOf(false) }
+    var zoomed by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
@@ -255,8 +265,17 @@ private fun ViewerScreen(
         )
 
         Box(Modifier.weight(1f)) {
-            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                ZoomableImage(item = folder.items[page])
+            // While zoomed, drags pan the photo; the pager must not steal them.
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !zoomed,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                ZoomableImage(
+                    item = folder.items[page],
+                    isCurrent = page == pagerState.currentPage,
+                    onZoomChanged = { zoomed = it }
+                )
             }
             if (showInfo) {
                 InfoPanel(
@@ -328,10 +347,20 @@ private fun InfoPanel(item: MediaItem, modifier: Modifier = Modifier) {
 
 /** Full-size image with basic pinch-zoom and pan; double-tap resets. */
 @Composable
-private fun ZoomableImage(item: MediaItem) {
+private fun ZoomableImage(
+    item: MediaItem,
+    isCurrent: Boolean,
+    onZoomChanged: (Boolean) -> Unit
+) {
     val bitmap by rememberBitmap(item.uri, maxDimension = 2048)
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+
+    // Only the visible page controls pager scrolling (adjacent pages are
+    // composed too and would otherwise report their unzoomed state).
+    LaunchedEffect(scale, isCurrent) {
+        if (isCurrent) onZoomChanged(scale > 1f)
+    }
 
     Box(
         modifier = Modifier
