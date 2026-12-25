@@ -102,7 +102,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -2305,7 +2304,7 @@ private fun ZoomableImage(
                         onDragY = { dragDownY = it.coerceAtLeast(0f) },
                         onDragEnd = { totalDragY ->
                             dragDownY = 0f
-                            onVerticalSwipe(totalDragY, 72.dp.toPx())
+                            onVerticalSwipe(totalDragY, with(density) { 72.dp.toPx() })
                         },
                         onDragCancel = { dragDownY = 0f }
                     )
@@ -2363,7 +2362,7 @@ private fun Modifier.viewerVerticalDrag(
                 val event = awaitPointerEvent()
                 val change = event.changes.firstOrNull { it.id == down.id }
                     ?: break
-                if (change.changedToUpOrCanceled()) {
+                if (!change.pressed) {
                     if (claimed) onDragEnd(totalY) else onDragCancel()
                     break
                 }
