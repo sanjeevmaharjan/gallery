@@ -21,11 +21,15 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,11 +61,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Simple in-app navigation: folders -> folder grid -> viewer. */
+/** Simple in-app navigation: photos/folders -> folder grid -> viewer. */
 sealed interface Screen {
+    data object Photos : Screen
     data object Folders : Screen
     data class FolderGrid(val folder: MediaFolder) : Screen
-    data class Viewer(val folder: MediaFolder, val startIndex: Int) : Screen
+    data class Viewer(
+        val items: List<MediaItem>,
+        val startIndex: Int,
+        val back: Screen
+    ) : Screen
 }
 
 @Composable
@@ -69,33 +78,56 @@ fun GalleryApp(
     folders: List<MediaFolder>,
     loading: Boolean
 ) {
-    var screen by remember { mutableStateOf<Screen>(Screen.Folders) }
+    var screen by remember { mutableStateOf<Screen>(Screen.Photos) }
+
+    // Every photo/video across all folders, newest first. The masonry grid
+    // lays this out in reverse (see MasonryScreen), so on screen the list
+    // reads oldest at top -> newest at bottom.
+    val allItems = remember(folders) {
+        folders.flatMap { it.items }.sortedByDescending { it.dateTakenMillis }
+    }
 
     // System back walks up one level instead of exiting the app.
-    BackHandler(enabled = screen !is Screen.Folders) {
+    BackHandler(enabled = screen !is Screen.Photos) {
         screen = when (val current = screen) {
-            is Screen.Viewer -> Screen.FolderGrid(current.folder)
-            else -> Screen.Folders
+            is Screen.Viewer -> current.back
+            is Screen.FolderGrid -> Screen.Folders
+            else -> Screen.Photos
         }
     }
 
     when (val current = screen) {
+        is Screen.Photos -> MasonryScreen(
+            items = allItems,
+            loading = loading,
+            onShowFolders = { screen = Screen.Folders },
+            onOpen = { index ->
+                screen = Screen.Viewer(allItems, index, back = Screen.Photos)
+            }
+        )
+
         is Screen.Folders -> FolderListScreen(
             folders = folders,
             loading = loading,
+            onShowPhotos = { screen = Screen.Photos },
             onOpen = { screen = Screen.FolderGrid(it) }
         )
 
         is Screen.FolderGrid -> PhotoGridScreen(
             folder = current.folder,
             onBack = { screen = Screen.Folders },
-            onOpen = { index -> screen = Screen.Viewer(current.folder, index) }
+            onOpen = { index ->
+                screen = Screen.Viewer(
+                    current.folder.items, index,
+                    back = Screen.FolderGrid(current.folder)
+                )
+            }
         )
 
         is Screen.Viewer -> ViewerScreen(
-            folder = current.folder,
+            items = current.items,
             startIndex = current.startIndex,
-            onBack = { screen = Screen.FolderGrid(current.folder) }
+            onBack = { screen = current.back }
         )
     }
 }
@@ -105,11 +137,20 @@ fun GalleryApp(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun TopBar(title: String, subtitle: String? = null, onBack: (() -> Unit)? = null) {
+private fun TopBar(
+    title: String,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(GalleryColors.Surface)
+            // targetSdk 35 is edge-to-edge: keep content below the status bar
+            // (background still extends under it).
+            .statusBarsPadding()
             .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -117,9 +158,12 @@ private fun TopBar(title: String, subtitle: String? = null, onBack: (() -> Unit)
             ActionButton(label = "‹ Back", onClick = onBack)
             Spacer(Modifier.size(8.dp))
         }
-        Column {
+        Column(Modifier.weight(1f)) {
             BasicText(title, style = GalleryType.Title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) BasicText(subtitle, style = GalleryType.Caption)
+        }
+        if (actionLabel != null && onAction != null) {
+            ActionButton(label = actionLabel, onClick = onAction)
         }
     }
 }
@@ -142,6 +186,108 @@ private fun ActionButton(
     }
 }
 
+
+
+/**
+ * Floating Photos/Folders tab pill, overlaid on the content instead of
+ * taking a whole header line — photos get the full screen.
+ */
+@Composable
+private fun FloatingTabs(photosSelected: Boolean, onSelect: (Boolean) -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(bottom = 14.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.Black.copy(alpha = 0.72f))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            TabPill("Photos", selected = photosSelected) { onSelect(true) }
+            TabPill("Folders", selected = !photosSelected) { onSelect(false) }
+        }
+    }
+}
+
+@Composable
+private fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) GalleryColors.Accent else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 9.dp)
+    ) {
+        BasicText(
+            label,
+            style = GalleryType.Button.copy(
+                color = if (selected) GalleryColors.Background else GalleryColors.TextPrimary
+            )
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Photos screen: masonry of everything, oldest at top, newest at bottom.
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun MasonryScreen(
+    items: List<MediaItem>,
+    loading: Boolean,
+    onShowFolders: () -> Unit,
+    onOpen: (Int) -> Unit
+) {
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+        if (!loading && items.isEmpty()) {
+            EmptyMessage("No photos or videos found on this device.")
+        } else {
+            // items arrive newest-first; reverseLayout anchors the first
+            // (newest) item at the bottom and stacks older items above it.
+            // Result: the list reads in ascending date order top -> bottom,
+            // the first view shows the newest photos, and scrolling up
+            // goes back in time. New photos extend the list downwards.
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Adaptive(120.dp),
+                modifier = Modifier.fillMaxSize(),
+                reverseLayout = true,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 84.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalItemSpacing = 2.dp
+            ) {
+                items(count = items.size, key = { items[it].uri.toString() }) { index ->
+                    val item = items[index]
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(item.aspectRatio)
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { onOpen(index) }
+                    ) {
+                        MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
+                        if (item.isVideo) {
+                            BasicText(
+                                "▶ ${formatDuration(item.durationMillis)}",
+                                style = GalleryType.Caption.copy(color = Color.White),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        FloatingTabs(photosSelected = true) { if (!it) onShowFolders() }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Folders screen
 // ---------------------------------------------------------------------------
@@ -150,20 +296,17 @@ private fun ActionButton(
 private fun FolderListScreen(
     folders: List<MediaFolder>,
     loading: Boolean,
+    onShowPhotos: () -> Unit,
     onOpen: (MediaFolder) -> Unit
 ) {
-    Column(Modifier.fillMaxSize()) {
-        TopBar(
-            title = "Gallery",
-            subtitle = if (loading) "Loading…" else "${folders.size} folders"
-        )
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
         if (!loading && folders.isEmpty()) {
             EmptyMessage("No photos or videos found on this device.")
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 84.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -194,6 +337,7 @@ private fun FolderListScreen(
                 }
             }
         }
+        FloatingTabs(photosSelected = false) { if (it) onShowPhotos() }
     }
 }
 
@@ -246,13 +390,13 @@ private fun PhotoGridScreen(
 
 @Composable
 private fun ViewerScreen(
-    folder: MediaFolder,
+    items: List<MediaItem>,
     startIndex: Int,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val pagerState = rememberPagerState(initialPage = startIndex) { folder.items.size }
-    val current = folder.items[pagerState.currentPage]
+    val pagerState = rememberPagerState(initialPage = startIndex) { items.size }
+    val current = items[pagerState.currentPage]
     var showInfo by remember { mutableStateOf(false) }
     var zoomed by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -260,7 +404,7 @@ private fun ViewerScreen(
     Column(Modifier.fillMaxSize()) {
         TopBar(
             title = current.name,
-            subtitle = "${pagerState.currentPage + 1} of ${folder.items.size}",
+            subtitle = "${pagerState.currentPage + 1} of ${items.size}",
             onBack = onBack
         )
 
@@ -272,7 +416,7 @@ private fun ViewerScreen(
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 ZoomableImage(
-                    item = folder.items[page],
+                    item = items[page],
                     isCurrent = page == pagerState.currentPage,
                     onZoomChanged = { zoomed = it }
                 )
@@ -306,6 +450,7 @@ private fun ViewerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(GalleryColors.Surface)
+                .navigationBarsPadding()
                 .padding(10.dp),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
