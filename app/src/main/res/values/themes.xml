@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Plain platform theme; all real styling is done in Compose (custom, no Material). -->
+    <style name="Theme.Gallery" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">#101014</item>
+        <item name="android:statusBarColor">#101014</item>
+        <item name="android:navigationBarColor">#101014</item>
+    </style>
+</resources>
