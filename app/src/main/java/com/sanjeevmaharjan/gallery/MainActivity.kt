@@ -89,7 +89,14 @@ private fun PermissionScreen(onRequest: () -> Unit) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        BasicText("Gallery", style = GalleryType.Title)
+        GalleryIcon(
+            R.drawable.ic_image, contentDescription = null,
+            tint = GalleryColors.Accent, size = 48.dp
+        )
+        BasicText(
+            "Gallery", style = GalleryType.Title,
+            modifier = Modifier.padding(top = 12.dp)
+        )
         BasicText(
             "This gallery shows the photos and videos already on your phone, " +
                 "organized by folder. Nothing leaves the device — there is no " +
