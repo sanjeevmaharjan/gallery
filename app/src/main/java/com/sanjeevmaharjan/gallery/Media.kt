@@ -19,7 +19,8 @@ data class MediaItem(
     val sizeBytes: Long = 0L,
     val mimeType: String = "",
     val width: Int = 0,
-    val height: Int = 0
+    val height: Int = 0,
+    val relativePath: String? = null
 ) {
     /** Width/height for masonry layout; square when unknown. */
     val aspectRatio: Float
@@ -78,6 +79,9 @@ object MediaRepository {
             MediaStore.MediaColumns.WIDTH,
             MediaStore.MediaColumns.HEIGHT
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection += MediaStore.MediaColumns.RELATIVE_PATH
+        }
         if (isVideo) projection += MediaStore.Video.Media.DURATION
 
         val sortOrder = "${MediaStore.MediaColumns.DATE_TAKEN} DESC"
@@ -96,6 +100,10 @@ object MediaRepository {
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
                 val widthCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
                 val heightCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                val relativePathCol =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    } else -1
                 val durationCol =
                     if (isVideo) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
 
@@ -117,7 +125,10 @@ object MediaRepository {
                         sizeBytes = cursor.getLong(sizeCol),
                         mimeType = cursor.getString(mimeCol) ?: "",
                         width = if (widthCol >= 0) cursor.getInt(widthCol) else 0,
-                        height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
+                        height = if (heightCol >= 0) cursor.getInt(heightCol) else 0,
+                        relativePath = if (relativePathCol >= 0) {
+                            cursor.getString(relativePathCol)
+                        } else null
                     )
                 }
             }

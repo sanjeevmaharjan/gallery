@@ -54,6 +54,7 @@ private fun GalleryRoot() {
     var granted by remember { mutableStateOf(hasPermission()) }
     var folders by remember { mutableStateOf<List<MediaFolder>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var reloadTick by remember { mutableStateOf(0) }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -61,7 +62,7 @@ private fun GalleryRoot() {
         granted = results.values.any { it }
     }
 
-    LaunchedEffect(granted) {
+    LaunchedEffect(granted, reloadTick) {
         if (granted) {
             loading = true
             folders = withContext(Dispatchers.IO) {
@@ -72,7 +73,7 @@ private fun GalleryRoot() {
     }
 
     if (granted) {
-        GalleryApp(folders = folders, loading = loading)
+        GalleryApp(folders = folders, loading = loading, onReload = { reloadTick++ })
     } else {
         PermissionScreen(onRequest = { launcher.launch(permissions) })
     }
