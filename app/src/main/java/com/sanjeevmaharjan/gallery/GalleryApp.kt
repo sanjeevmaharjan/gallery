@@ -30,7 +30,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -261,7 +260,7 @@ private fun MasonryScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalItemSpacing = 2.dp
             ) {
-                staggeredItems(items.size, key = { items[it].uri.toString() }) { index ->
+                items(count = items.size, key = { items[it].uri.toString() }) { index ->
                     val item = items[index]
                     Box(
                         modifier = Modifier
