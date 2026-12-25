@@ -15,7 +15,11 @@
          redacts location. Requested contextually when opening the map. -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
-    <!-- No INTERNET permission on purpose: this gallery is fully offline. -->
+    <!-- INTERNET is only used for OpenStreetMap map tiles, and only after
+         explicit in-app consent (online map tiles default OFF; zero
+         network until the user enables them in the map consent dialog or
+         Settings). Nothing else in the app uses the network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="true"

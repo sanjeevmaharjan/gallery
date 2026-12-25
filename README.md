@@ -3,7 +3,7 @@
 A personal Android gallery app, built because the existing ones are bad:
 bloated, ad-filled, cloud-pushing, or hiding every control in a menu.
 
-Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
+Photos first, a configurable second tab, the rest in More. Fast. Offline by default. Yours.
 
 ## Design principles
 
@@ -11,10 +11,11 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   dynamic color. The UI is custom, built from Compose foundation primitives
   (grids, pager, gestures, `BasicText`) with our own colors and type in
   `GalleryTheme.kt`. If a Material import ever sneaks in, that's a bug.
-- **Masonry first, folders a floating tab away.** The home screen is a masonry of
+- **Masonry first, configurable second tab.** The home screen is a masonry of
   everything in ascending date order (oldest top, newest bottom, scroll up
-  for older). Photos / Folders / Favorites / Vault is a small floating pill
-  overlaid at the bottom — no header line eating photo space.
+  for older). A small floating pill (Photos | Secondary | More) overlays
+  the bottom — no header line eating photo space; the secondary tab shows
+  Folders, Favorites, or Vault, your choice, persisted.
 - **Visible controls.** Actions are buttons in a bottom bar (Share /
   Favorite / Info / Delete), not mystery icons buried in overflow menus or
   long-presses. Icon labels are a setting, off by default for a clean look;
@@ -30,11 +31,13 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   `bottomBarInsets()` / `screenInsets()` helpers so no title bar overlaps
   the status bar and no bottom bar hides under the gesture bar.
 - **No ads. No account. No cloud. No subscription. All features free.**
-  The app doesn't even request the INTERNET permission.
+  The only network use in the app is OpenStreetMap map tiles, and only
+  after explicit in-app consent (off by default; see the Map feature
+  below). Everything else is fully offline.
 - **Fast and local.** MediaStore queries + downscaled thumbnails, nothing
   phoning home, no background AI indexing.
 
-## What works today (v0.3.0)
+## What works today (v0.4.0)
 
 - Permission flow (Android 13+ granular media permissions, limited-access
   "selected photos" on Android 14+, legacy fallback)
@@ -100,13 +103,22 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   (Full/Square/4:3/3:4/16:9), saves a copy to Pictures/GalleryEdited.
   No free-form crop handles or filters yet.
 - Map (More, and "View on map" in the viewer info panel when a photo
-  has GPS): offline location view — custom Canvas equirectangular
-  graticule with photo markers/clusters, pinch zoom, pan, tap a cluster
-  for thumbnails, tap a thumbnail to open the viewer, "Open in Maps"
-  hands off via a geo: intent. No tiles are downloaded and the app
-  still has no INTERNET permission; an online tile layer would change
-  that privacy stance, so it is a future explicit opt-in, not added
-  silently. GPS needs the media-location permission (Android redacts
+  has GPS): custom Canvas Web Mercator map with photo
+  markers/clusters, pinch zoom, pan, tap a cluster for thumbnails,
+  tap a thumbnail to open the viewer, "Open in Maps" hands off via a
+  geo: intent. **Offline by default** (graticule, zero network).
+  Online OpenStreetMap tiles are an explicit opt-in: a consent dialog
+  on first map open explains that your IP address and the viewed map
+  area go to OpenStreetMap's tile server, while photo GPS is never
+  uploaded (markers are drawn locally); "Stay offline" is remembered
+  and the choice can be changed anytime in Settings > Online map
+  tiles (turning it off stops all fetching). Tile fetching follows
+  the OSM tile usage policy: visible tiles only (no prefetch/bulk),
+  max 2 concurrent downloads, app-identifying User-Agent, disk cache
+  in cacheDir/map-tiles (~50 MB cap, honored at least 7 days), and
+  "© OpenStreetMap contributors" attribution on the map. If tiles
+  can't load, the map falls back to the offline graticule with a
+  notice. GPS needs the media-location permission (Android redacts
   EXIF location without it), requested contextually when opening the
   map with an explanation; denial leaves an explanatory empty state.
 - Trash (More): Android 11+ trashed items with counts, tap to select,
@@ -116,7 +128,8 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   (small/medium/large), icon labels on/off (off by default), grid density
   (compact/comfortable/large), video duration badges, default sort,
   slideshow interval (2/3/5/10s), auto-hide viewer controls, video
-  autoplay, confirm before delete,
+  autoplay, online map tiles on/off (off by default, see Map above),
+  confirm before delete,
   thumbnail cache size (100/250/500 MB) with on-disk size + Clear cache,
   About (version, photo/video counts, total size, privacy note), and
   Reset settings to defaults.
@@ -125,13 +138,18 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   bitmaps are memory-only. Keys include file size/date so edited files
   do not show stale thumbnails.
 - Slideshow: auto-advance at the settings interval, Pause/Play, Prev/Next
+- Fast first open: splash screen held only until first paint (1.8s hard
+  cap), instant paint from a cached media index with background MediaStore
+  refresh + diff, chunked first-load publishing, right-sized cached
+  thumbnails
 - Adaptive launcher icon (vector masonry tiles)
 - Unit tests for folder grouping, sorting, search, selection, favorites,
   hidden folders, rename validation, slideshow, crop math, secondary-tab
   persistence + focused-label logic, fast-scroll
   thumb mapping (incl. the reversed masonry), bubble labels, the viewer
-  swipe map, hide-on-scroll tab bar + viewer tap map, offline map
-  projection/clustering/fit-bounds, settings
+  swipe map, hide-on-scroll tab bar + viewer tap map, map
+  projection/clustering/fit-bounds, slippy-tile math + visible-tile
+  set, online-map consent defaults/round-trip, settings
   defaults/round-trip, and thumbnail cache
   key/eviction logic
 
@@ -189,7 +207,6 @@ Still open:
 - [ ] Free-form crop handles and filters in the editor
 - [ ] Signed release APK/AAB published from CI (needs your keystore +
       secrets and a workflow update — see "Release signing")
-- [ ] Thumbnail caching / faster full-size loading (no image library yet)
 
 ## Release signing
 
@@ -223,8 +240,10 @@ release APK locally.
 - Kotlin 2.0.21, Android Gradle Plugin 8.7.3, Gradle 8.9
 - Jetpack Compose (foundation + ui only, BOM 2024.12.01)
 - compileSdk / targetSdk 35, minSdk 26
-- Single module (`:app`), no image-loading library yet (thumbnails via
-  `ContentResolver.loadThumbnail`); `androidx.exifinterface` for EXIF
+- Single module (`:app`), no image-loading library (own memory+disk
+  thumbnail cache over `ContentResolver.loadThumbnail`);
+  `androidx.exifinterface` for EXIF, `androidx.core-splashscreen` for the
+  splash screen
 
 ## License
 

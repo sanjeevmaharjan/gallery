@@ -60,12 +60,52 @@ fun groupIntoFolders(items: List<MediaItem>): List<MediaFolder> =
 /** Queries MediaStore for all images and videos visible to the app. */
 object MediaRepository {
 
-    fun loadAll(context: Context): List<MediaItem> {
-        val items = mutableListOf<MediaItem>()
-        items += query(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, isVideo = false)
-        items += query(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, isVideo = true)
-        return items.sortedByDescending { it.dateTakenMillis }
+    /**
+     * All images + videos, newest first.
+     *
+     * [onProgress], when given, is invoked on the calling (IO) thread
+     * with partial newest-first lists while the cursors are still being
+     * read — first after ~[FIRST_CHUNK] rows so a cache-less first open
+     * can paint quickly, then every ~[NEXT_CHUNK] further rows. Partial
+     * lists only ever grow and the returned list is the complete one;
+     * callers that already painted from the disk index should pass null
+     * so the UI never shrinks back to a partial list.
+     */
+    fun loadAll(
+        context: Context,
+        onProgress: ((List<MediaItem>) -> Unit)? = null
+    ): List<MediaItem> {
+        var lastPublished = 0
+        fun maybePublish(partial: List<MediaItem>) {
+            if (onProgress == null) return
+            val due = if (lastPublished == 0) {
+                partial.size >= FIRST_CHUNK
+            } else {
+                partial.size - lastPublished >= NEXT_CHUNK
+            }
+            if (due) {
+                lastPublished = partial.size
+                onProgress(partial.sortedByDescending { it.dateTakenMillis })
+            }
+        }
+        val images = query(
+            context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            isVideo = false,
+            onChunk = if (onProgress == null) null
+            else { partial: List<MediaItem> -> maybePublish(partial) }
+        )
+        val videos = query(
+            context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            isVideo = true,
+            onChunk = if (onProgress == null) null
+            else { partial: List<MediaItem> -> maybePublish(images + partial) }
+        )
+        return (images + videos).sortedByDescending { it.dateTakenMillis }
     }
+
+    private const val FIRST_CHUNK = 300
+    private const val NEXT_CHUNK = 1500
+    private const val CHUNK_ROWS = 300
 
     /**
      * Trashed items (Android 11+ MediaStore trash). Empty below API 30,
@@ -89,7 +129,8 @@ object MediaRepository {
         context: Context,
         collection: Uri,
         isVideo: Boolean,
-        trashedOnly: Boolean = false
+        trashedOnly: Boolean = false,
+        onChunk: ((List<MediaItem>) -> Unit)? = null
     ): List<MediaItem> {
         val projection = mutableListOf(
             MediaStore.MediaColumns._ID,
@@ -181,6 +222,11 @@ object MediaRepository {
                             cursor.getString(relativePathCol)
                         } else null
                     )
+                    // Hand out a snapshot copy at chunk boundaries; the
+                    // caller decides which snapshots are worth painting.
+                    if (onChunk != null && result.size % CHUNK_ROWS == 0) {
+                        onChunk(result.toList())
+                    }
                 }
             }
         return result
