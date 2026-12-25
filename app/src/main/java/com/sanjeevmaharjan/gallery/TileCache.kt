@@ -14,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -218,7 +217,11 @@ object TileCache {
         val url = URL("$TILE_URL/${tile.zoom}/${tile.x}/${tile.y}.png")
         val connection = url.openConnection() as HttpURLConnection
         val cancelHandle = currentCoroutineContext()[Job]
-            ?.invokeOnCancellation { runCatching { connection.disconnect() } }
+            ?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    runCatching { connection.disconnect() }
+                }
+            }
         try {
             connection.connectTimeout = 5_000
             connection.readTimeout = 10_000
