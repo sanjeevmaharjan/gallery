@@ -17,8 +17,15 @@ data class MediaItem(
     val isVideo: Boolean,
     val durationMillis: Long = 0L,
     val sizeBytes: Long = 0L,
-    val mimeType: String = ""
-)
+    val mimeType: String = "",
+    val width: Int = 0,
+    val height: Int = 0
+) {
+    /** Width/height for masonry layout; square when unknown. */
+    val aspectRatio: Float
+        get() = if (width > 0 && height > 0)
+            (width.toFloat() / height).coerceIn(0.5f, 2f) else 1f
+}
 
 /** A folder (MediaStore "bucket") with its items, newest first. */
 data class MediaFolder(
@@ -67,7 +74,9 @@ object MediaRepository {
             MediaStore.MediaColumns.DATE_TAKEN,
             MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.SIZE,
-            MediaStore.MediaColumns.MIME_TYPE
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT
         )
         if (isVideo) projection += MediaStore.Video.Media.DURATION
 
@@ -85,6 +94,8 @@ object MediaRepository {
                 val addedCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
                 val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+                val widthCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                val heightCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
                 val durationCol =
                     if (isVideo) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
 
@@ -104,7 +115,9 @@ object MediaRepository {
                         isVideo = isVideo,
                         durationMillis = if (durationCol >= 0) cursor.getLong(durationCol) else 0L,
                         sizeBytes = cursor.getLong(sizeCol),
-                        mimeType = cursor.getString(mimeCol) ?: ""
+                        mimeType = cursor.getString(mimeCol) ?: "",
+                        width = if (widthCol >= 0) cursor.getInt(widthCol) else 0,
+                        height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
                     )
                 }
             }

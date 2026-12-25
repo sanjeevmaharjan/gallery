@@ -3,7 +3,7 @@
 A personal Android gallery app, built because the existing ones are bad:
 bloated, ad-filled, cloud-pushing, or hiding every control in a menu.
 
-Folders first. Fast. Offline. Yours.
+Masonry first, folders one tap away. Fast. Offline. Yours.
 
 ## Design principles
 
@@ -11,8 +11,10 @@ Folders first. Fast. Offline. Yours.
   dynamic color. The UI is custom, built from Compose foundation primitives
   (grids, pager, gestures, `BasicText`) with our own colors and type in
   `GalleryTheme.kt`. If a Material import ever sneaks in, that's a bug.
-- **Folders first.** Your real folders (Camera, Screenshots, WhatsApp, …)
-  are the home screen, not one endless chronological river.
+- **Masonry first, folders one tap away.** The home screen is a masonry of
+  everything in ascending date order (oldest top, newest bottom, scroll up
+  for older); your real folders (Camera, Screenshots, WhatsApp, …) are one
+  labeled button away.
 - **Visible controls.** Actions are labeled buttons in a bottom bar
   (Share / Favorite / Info / Delete), not mystery icons buried in overflow
   menus or long-presses.
@@ -24,6 +26,7 @@ Folders first. Fast. Offline. Yours.
 ## What works today (v0.1.0 skeleton)
 
 - Permission flow (Android 13+ granular media permissions, legacy fallback)
+- Masonry home screen (all photos/videos, ascending date, newest at bottom)
 - Folder grid with cover thumbnails and item counts
 - Photo/video grid per folder, with video duration badges
 - Full-screen viewer: swipe between items, pinch to zoom and pan
