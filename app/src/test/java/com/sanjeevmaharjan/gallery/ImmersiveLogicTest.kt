@@ -125,3 +125,53 @@ class GestureLogicTest {
         )
     }
 }
+
+class MapLogicTest {
+
+    @Test
+    fun `equirectangular projection corners and center`() {
+        assertEquals(0.0 to 0.0, projectEquirectangular(GeoPoint(90.0, -180.0)))
+        assertEquals(1.0 to 1.0, projectEquirectangular(GeoPoint(-90.0, 180.0)))
+        assertEquals(0.5 to 0.5, projectEquirectangular(GeoPoint(0.0, 0.0)))
+        val (x, y) = projectEquirectangular(GeoPoint(49.17, -123.13))
+        assertTrue(x in 0.15..0.17)
+        assertTrue(y in 0.22..0.24)
+    }
+
+    @Test
+    fun `clustering groups nearby points by cell`() {
+        val points = listOf(
+            GeoPoint(49.170, -123.130),
+            GeoPoint(49.171, -123.131),
+            GeoPoint(43.650, -79.380)
+        )
+        val clusters = clusterGeoPoints(points, { it }, cellDegrees = 0.1)
+        assertEquals(2, clusters.size)
+        assertEquals(2, clusters.maxOf { it.items.size })
+        // Finer cells split the near pair.
+        val fine = clusterGeoPoints(points, { it }, cellDegrees = 0.0005)
+        assertEquals(3, fine.size)
+        assertTrue(clusterGeoPoints(points, { it }, 0.0).isEmpty())
+    }
+
+    @Test
+    fun `fit bounds covers points with padding and minimum span`() {
+        val bounds = fitGeoBounds(
+            listOf(GeoPoint(49.0, -123.0), GeoPoint(50.0, -122.0))
+        )!!
+        assertEquals(49.5, bounds.center.latitude, 0.0001)
+        assertEquals(-122.5, bounds.center.longitude, 0.0001)
+        assertTrue(bounds.spanLatitude >= 1.0)
+        assertTrue(bounds.spanLongitude >= 1.0)
+        val single = fitGeoBounds(listOf(GeoPoint(49.17, -123.13)))!!
+        assertTrue(single.spanLatitude >= 0.02)
+        assertEquals(null, fitGeoBounds(emptyList()))
+    }
+
+    @Test
+    fun `graticule step keeps lines spaced at any zoom`() {
+        assertTrue(graticuleStepDegrees(2f) >= 30.0)
+        assertTrue(graticuleStepDegrees(100f) in 0.5..2.0)
+        assertTrue(graticuleStepDegrees(100_000f) <= 0.01)
+    }
+}

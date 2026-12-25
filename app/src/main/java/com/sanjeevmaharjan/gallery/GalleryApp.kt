@@ -131,6 +131,7 @@ sealed interface Screen {
     data object Vault : Screen
     data object Trash : Screen
     data object Settings : Screen
+    data class Map(val back: Screen, val focusKey: String? = null) : Screen
     data class FolderGrid(val folder: MediaFolder) : Screen
     data class Viewer(
         val items: List<MediaItem>,
@@ -353,6 +354,7 @@ fun GalleryApp(
                 is Screen.Editor -> current.back
                 is Screen.FolderGrid -> Screen.Folders
                 // More sub-screens go back to More; tabs go back to Photos.
+                is Screen.Map -> current.back
                 is Screen.Trash, is Screen.Settings -> Screen.More
                 else -> Screen.Photos
             }
@@ -557,6 +559,7 @@ fun GalleryApp(
                 onOpenFavorites = { screen = Screen.Favorites },
                 onOpenVault = { screen = Screen.Vault },
                 onOpenTrash = { screen = Screen.Trash },
+                onOpenMap = { screen = Screen.Map(back = Screen.More) },
                 onOpenSettings = { screen = Screen.Settings }
             )
 
@@ -585,6 +588,16 @@ fun GalleryApp(
                 videoCount = allItemsRaw.count { it.isVideo },
                 totalSizeBytes = allItemsRaw.sumOf { it.sizeBytes },
                 onBack = { screen = Screen.More },
+                onNotice = ::showNotice
+            )
+
+            is Screen.Map -> MapScreen(
+                items = allItemsRaw,
+                focusKey = current.focusKey,
+                onBack = { screen = current.back },
+                onOpenPhoto = { mapItems, index ->
+                    screen = Screen.Viewer(mapItems, index, back = current)
+                },
                 onNotice = ::showNotice
             )
 
@@ -621,7 +634,10 @@ fun GalleryApp(
                 onSlideshow = {
                     screen = Screen.Slideshow(current.items, back = current)
                 },
-                onVault = { addToVault(listOf(it)) }
+                onVault = { addToVault(listOf(it)) },
+                onViewOnMap = { item ->
+                    screen = Screen.Map(back = current, focusKey = item.key())
+                }
             )
 
             is Screen.Slideshow -> SlideshowScreen(
@@ -649,7 +665,8 @@ fun GalleryApp(
             is Screen.Photos -> "Photos"
             is Screen.Folders, is Screen.Favorites, is Screen.Vault,
             is Screen.FolderGrid -> "Secondary"
-            is Screen.More, is Screen.Trash, is Screen.Settings -> "More"
+            is Screen.More, is Screen.Trash, is Screen.Settings,
+            is Screen.Map -> "More"
             else -> null
         }
         // Bottom chrome (tab pill + search button): slides away while
@@ -1779,7 +1796,8 @@ private fun ViewerScreen(
     onTransfer: (TransferMode, MediaItem) -> Unit,
     onEdit: (MediaItem) -> Unit,
     onSlideshow: () -> Unit,
-    onVault: (MediaItem) -> Unit
+    onVault: (MediaItem) -> Unit,
+    onViewOnMap: (MediaItem) -> Unit = {}
 ) {
     val context = LocalContext.current
     val settings = LocalGallerySettings.current
@@ -2005,10 +2023,19 @@ private fun ViewerScreen(
 }
 
 @Composable
-private fun InfoPanel(item: MediaItem, modifier: Modifier = Modifier) {
+private fun InfoPanel(
+    item: MediaItem,
+    modifier: Modifier = Modifier,
+    onViewOnMap: (MediaItem) -> Unit = {}
+) {
     val context = LocalContext.current
     val date = remember(item.dateTakenMillis) {
         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(item.dateTakenMillis))
+    }
+    val geoPoint by produceState<GeoPoint?>(null, item.uri) {
+        value = withContext(Dispatchers.IO) {
+            MediaActions.readLatLong(context, item)
+        }
     }
     val exifLines by produceState<List<String>>(emptyList(), item.uri) {
         value = withContext(Dispatchers.IO) {
@@ -2052,6 +2079,24 @@ private fun InfoPanel(item: MediaItem, modifier: Modifier = Modifier) {
         )
         exifLines.forEach { line ->
             BasicText(line, style = GalleryType.Caption)
+        }
+        geoPoint?.let { point ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                BasicText(
+                    "GPS: %.5f, %.5f".format(point.latitude, point.longitude),
+                    style = GalleryType.Caption
+                )
+                ActionButton(
+                    "View on map",
+                    color = Color.White,
+                    iconRes = R.drawable.ic_map_pin,
+                    containerColor = Color.White.copy(alpha = 0.16f),
+                    alwaysLabel = true
+                ) { onViewOnMap(item) }
+            }
         }
         BasicText(
             "Gestures: swipe left/right prev/next · swipe up info · drag " +

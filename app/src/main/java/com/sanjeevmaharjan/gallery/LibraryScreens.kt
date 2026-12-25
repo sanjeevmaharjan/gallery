@@ -65,6 +65,7 @@ fun MoreScreen(
     onOpenFavorites: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenMap: () -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -137,6 +138,13 @@ fun MoreScreen(
             },
             iconSizeDp = settings.iconSize.dp,
             onClick = onOpenTrash
+        )
+        LibraryRow(
+            iconRes = R.drawable.ic_map_pin,
+            title = "Map",
+            subtitle = "Photos with GPS on an offline map",
+            iconSizeDp = settings.iconSize.dp,
+            onClick = onOpenMap
         )
         LibraryRow(
             iconRes = R.drawable.ic_sliders,

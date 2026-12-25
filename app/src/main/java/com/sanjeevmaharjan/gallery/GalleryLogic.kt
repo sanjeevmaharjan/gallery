@@ -312,3 +312,83 @@ fun nextGridDensity(
     }
     else -> current
 }
+
+// ---------------------------------------------------------------------------
+// Offline map math: equirectangular projection, clustering, fit bounds.
+// No tiles, no network — the map is a Canvas graticule + photo markers.
+// ---------------------------------------------------------------------------
+
+data class GeoPoint(val latitude: Double, val longitude: Double)
+
+/** Normalized world coords: x 0..1 west->east, y 0..1 north->south. */
+fun projectEquirectangular(point: GeoPoint): Pair<Double, Double> =
+    ((point.longitude + 180.0) / 360.0).coerceIn(0.0, 1.0) to
+        ((90.0 - point.latitude) / 180.0).coerceIn(0.0, 1.0)
+
+data class GeoCluster<T>(
+    val center: GeoPoint,
+    val items: List<T>
+)
+
+/**
+ * Groups items into grid cells of [cellDegrees] (derived from zoom so a
+ * cell is roughly a fingertip on screen). Center is the mean position.
+ */
+fun <T> clusterGeoPoints(
+    items: List<T>,
+    pointOf: (T) -> GeoPoint,
+    cellDegrees: Double
+): List<GeoCluster<T>> {
+    if (items.isEmpty() || cellDegrees <= 0.0) return emptyList()
+    return items.groupBy { item ->
+        val p = pointOf(item)
+        val cellX = kotlin.math.floor((p.longitude + 180.0) / cellDegrees)
+        val cellY = kotlin.math.floor((90.0 - p.latitude) / cellDegrees)
+        cellX to cellY
+    }.values.map { group ->
+        val points = group.map(pointOf)
+        GeoCluster(
+            center = GeoPoint(
+                latitude = points.map { it.latitude }.average(),
+                longitude = points.map { it.longitude }.average()
+            ),
+            items = group
+        )
+    }
+}
+
+data class GeoBounds(
+    val center: GeoPoint,
+    val spanLatitude: Double,
+    val spanLongitude: Double
+)
+
+/** Bounds covering all points, padded; minimum span keeps zoom sane. */
+fun fitGeoBounds(points: List<GeoPoint>, paddingFraction: Double = 0.25): GeoBounds? {
+    if (points.isEmpty()) return null
+    val minLat = points.minOf { it.latitude }
+    val maxLat = points.maxOf { it.latitude }
+    val minLon = points.minOf { it.longitude }
+    val maxLon = points.maxOf { it.longitude }
+    val spanLat = ((maxLat - minLat) * (1.0 + paddingFraction))
+        .coerceAtLeast(0.02)
+    val spanLon = ((maxLon - minLon) * (1.0 + paddingFraction))
+        .coerceAtLeast(0.02)
+    return GeoBounds(
+        center = GeoPoint(
+            latitude = (minLat + maxLat) / 2.0,
+            longitude = (minLon + maxLon) / 2.0
+        ),
+        spanLatitude = spanLat,
+        spanLongitude = spanLon
+    )
+}
+
+/** Graticule step (degrees) keeping lines at least ~64px apart. */
+fun graticuleStepDegrees(pxPerDegree: Float): Double {
+    val steps = listOf(
+        0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5,
+        1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 45.0
+    )
+    return steps.firstOrNull { it * pxPerDegree >= 64.0 } ?: 45.0
+}

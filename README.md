@@ -99,6 +99,16 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
 - Basic editor: rotate 90°, straighten ±15°, center-crop presets
   (Full/Square/4:3/3:4/16:9), saves a copy to Pictures/GalleryEdited.
   No free-form crop handles or filters yet.
+- Map (More, and "View on map" in the viewer info panel when a photo
+  has GPS): offline location view — custom Canvas equirectangular
+  graticule with photo markers/clusters, pinch zoom, pan, tap a cluster
+  for thumbnails, tap a thumbnail to open the viewer, "Open in Maps"
+  hands off via a geo: intent. No tiles are downloaded and the app
+  still has no INTERNET permission; an online tile layer would change
+  that privacy stance, so it is a future explicit opt-in, not added
+  silently. GPS needs the media-location permission (Android redacts
+  EXIF location without it), requested contextually when opening the
+  map with an explanation; denial leaves an explanatory empty state.
 - Trash (More): Android 11+ trashed items with counts, tap to select,
   Restore, Delete forever, Empty trash — all through the system consent
   dialogs. Below Android 11 it explains itself instead of pretending.
@@ -120,7 +130,8 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   hidden folders, rename validation, slideshow, crop math, secondary-tab
   persistence + focused-label logic, fast-scroll
   thumb mapping (incl. the reversed masonry), bubble labels, the viewer
-  swipe map, hide-on-scroll tab bar + viewer tap map, settings
+  swipe map, hide-on-scroll tab bar + viewer tap map, offline map
+  projection/clustering/fit-bounds, settings
   defaults/round-trip, and thumbnail cache
   key/eviction logic
 
