@@ -46,7 +46,15 @@ data class GallerySettings(
     val showVideoBadges: Boolean = true,
     val thumbnailCacheMb: Int = 250,
     val secondaryTab: SecondaryTabOption = SecondaryTabOption.FOLDERS,
-    val autoHideViewerChrome: Boolean = true
+    val autoHideViewerChrome: Boolean = true,
+    /**
+     * Online OpenStreetMap tiles on the map. Default OFF: zero network
+     * until the user explicitly enables it (consent dialog on first map
+     * open, or the Settings toggle). See MapScreen/TileCache.
+     */
+    val onlineMapTiles: Boolean = false,
+    /** True once the online-map consent question has been answered. */
+    val onlineMapConsentAsked: Boolean = false
 ) {
     fun toMap(): Map<String, String> = mapOf(
         KEY_ICON_SIZE to iconSize.name,
@@ -59,7 +67,9 @@ data class GallerySettings(
         KEY_VIDEO_BADGES to showVideoBadges.toString(),
         KEY_CACHE_MB to thumbnailCacheMb.toString(),
         KEY_SECONDARY_TAB to secondaryTab.name,
-        KEY_AUTO_HIDE_CHROME to autoHideViewerChrome.toString()
+        KEY_AUTO_HIDE_CHROME to autoHideViewerChrome.toString(),
+        KEY_ONLINE_MAP_TILES to onlineMapTiles.toString(),
+        KEY_ONLINE_MAP_CONSENT_ASKED to onlineMapConsentAsked.toString()
     )
 
     companion object {
@@ -74,12 +84,16 @@ data class GallerySettings(
         const val KEY_CACHE_MB = "settings_thumbnail_cache_mb"
         const val KEY_SECONDARY_TAB = "settings_secondary_tab"
         const val KEY_AUTO_HIDE_CHROME = "settings_auto_hide_viewer_chrome"
+        const val KEY_ONLINE_MAP_TILES = "settings_online_map_tiles"
+        const val KEY_ONLINE_MAP_CONSENT_ASKED =
+            "settings_online_map_consent_asked"
 
         val ALL_KEYS = listOf(
             KEY_ICON_SIZE, KEY_SHOW_LABELS, KEY_GRID_DENSITY, KEY_DEFAULT_SORT,
             KEY_SLIDESHOW_SECONDS, KEY_CONFIRM_DELETE, KEY_VIDEO_AUTOPLAY,
             KEY_VIDEO_BADGES, KEY_CACHE_MB, KEY_SECONDARY_TAB,
-            KEY_AUTO_HIDE_CHROME
+            KEY_AUTO_HIDE_CHROME, KEY_ONLINE_MAP_TILES,
+            KEY_ONLINE_MAP_CONSENT_ASKED
         )
 
         /** Allowed discrete choices, shared by UI and validation. */
@@ -115,7 +129,12 @@ data class GallerySettings(
                     map[KEY_SECONDARY_TAB], defaults.secondaryTab
                 ),
                 autoHideViewerChrome = map[KEY_AUTO_HIDE_CHROME]
-                    ?.toBooleanStrictOrNull() ?: defaults.autoHideViewerChrome
+                    ?.toBooleanStrictOrNull() ?: defaults.autoHideViewerChrome,
+                onlineMapTiles = map[KEY_ONLINE_MAP_TILES]
+                    ?.toBooleanStrictOrNull() ?: defaults.onlineMapTiles,
+                onlineMapConsentAsked = map[KEY_ONLINE_MAP_CONSENT_ASKED]
+                    ?.toBooleanStrictOrNull()
+                    ?: defaults.onlineMapConsentAsked
             )
         }
 

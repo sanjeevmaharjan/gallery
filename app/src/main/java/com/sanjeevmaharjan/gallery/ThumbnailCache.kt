@@ -37,11 +37,37 @@ object ThumbnailCache {
         }
     }
 
+    // Disk-eviction bookkeeping: listing every cache file on every put
+    // is O(files) in the thumbnail hot path, so eviction only scans when
+    // the approximate size says we are over the cap (or periodically to
+    // re-sync the approximation). -1 = unknown, scan soon.
+    @Volatile
+    private var approxDiskBytes: Long = -1L
+
+    @Volatile
+    private var putsSinceEvictCheck: Int = 0
+
+    @Volatile
+    private var lastEvictCheckMillis: Long = 0L
+
     /** Call once (and again when the cache-size setting changes). */
     fun configure(context: Context, cacheMb: Int) {
         diskDir = File(context.applicationContext.cacheDir, "thumbnails")
-        capBytes = cacheMb.toLong() * 1_000_000L
+        val newCap = cacheMb.toLong() * 1_000_000L
+        if (newCap != capBytes) {
+            capBytes = newCap
+            // Cap may have shrunk below current usage: force a check
+            // on the next put instead of trusting the approximation.
+            putsSinceEvictCheck = EVICT_CHECK_EVERY_PUTS
+        }
     }
+
+    /**
+     * Memory-only lookup, safe to call during composition: lets a
+     * recycled cell paint its bitmap in the first frame instead of
+     * flashing the placeholder while a coroutine starts.
+     */
+    fun getMemory(key: String): Bitmap? = memory.get(key)
 
     fun get(key: String, maxDimension: Int): Bitmap? {
         memory.get(key)?.let { return it }
@@ -75,30 +101,68 @@ object ThumbnailCache {
                 tmp.delete()
                 return
             }
-            evictDisk(dir)
+            if (approxDiskBytes >= 0) approxDiskBytes += file.length()
+            maybeEvictDisk(dir)
         }
     }
 
-    fun diskSizeBytes(): Long =
-        diskDir?.listFiles()?.sumOf { it.length() } ?: 0L
+    fun diskSizeBytes(): Long {
+        val total = diskDir?.listFiles()?.sumOf { it.length() } ?: 0L
+        approxDiskBytes = total
+        return total
+    }
 
     fun clear() {
         memory.evictAll()
         diskDir?.listFiles()?.forEach { runCatching { it.delete() } }
+        approxDiskBytes = 0L
+        putsSinceEvictCheck = 0
     }
 
     private fun diskFile(key: String): File? =
         diskDir?.let { File(it, "$key.jpg") }
 
+    /**
+     * Scan-and-evict only when it can matter: approximate size over the
+     * cap, size unknown, or a periodic re-sync (every
+     * [EVICT_CHECK_EVERY_PUTS] puts / [EVICT_CHECK_INTERVAL_MILLIS]).
+     * The approximation drifts up on overwrites, which only makes scans
+     * happen slightly early, never late past the periodic re-sync.
+     */
+    private fun maybeEvictDisk(dir: File) {
+        putsSinceEvictCheck++
+        val now = System.currentTimeMillis()
+        val due = approxDiskBytes < 0 ||
+            approxDiskBytes > capBytes ||
+            putsSinceEvictCheck >= EVICT_CHECK_EVERY_PUTS ||
+            now - lastEvictCheckMillis >= EVICT_CHECK_INTERVAL_MILLIS
+        if (!due) return
+        putsSinceEvictCheck = 0
+        lastEvictCheckMillis = now
+        evictDisk(dir)
+    }
+
     private fun evictDisk(dir: File) {
-        val files = dir.listFiles()?.filter { it.isFile } ?: return
+        val files = dir.listFiles()?.filter { it.isFile } ?: run {
+            approxDiskBytes = 0L
+            return
+        }
         val infos = files.map {
             CacheFileInfo(it.name, it.length(), it.lastModified())
         }
         val doomed = evictionCandidates(infos, capBytes).toSet()
-        files.filter { it.name in doomed }
-            .forEach { runCatching { it.delete() } }
+        var remaining = infos.sumOf { it.sizeBytes }
+        val lengthByName = infos.associate { it.name to it.sizeBytes }
+        files.filter { it.name in doomed }.forEach { file ->
+            if (runCatching { file.delete() }.getOrDefault(false)) {
+                remaining -= lengthByName[file.name] ?: 0L
+            }
+        }
+        approxDiskBytes = remaining
     }
+
+    private const val EVICT_CHECK_EVERY_PUTS = 64
+    private const val EVICT_CHECK_INTERVAL_MILLIS = 60_000L
 }
 
 /** Pure cache-file description for eviction math. */
@@ -139,3 +203,20 @@ fun thumbnailCacheKey(
 
 fun MediaItem.thumbnailKey(maxDimension: Int): String =
     thumbnailCacheKey(uri.toString(), maxDimension, sizeBytes, dateTakenMillis)
+
+/**
+ * Bucket a cell's pixel size to a stable thumbnail dimension.
+ *
+ * Decoding every grid cell at a fixed 512px wastes decode time and
+ * memory-cache space (a 512 bitmap is ~4x the bytes of a 256 one);
+ * bucketing keeps cache keys stable across small layout changes while
+ * sizing the decode to roughly what is on screen. Pure, unit-tested.
+ */
+fun thumbnailBucketPx(targetPx: Int): Int = when {
+    targetPx <= 128 -> 128
+    targetPx <= 192 -> 192
+    targetPx <= 256 -> 256
+    targetPx <= 320 -> 320
+    targetPx <= 384 -> 384
+    else -> 512
+}

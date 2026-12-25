@@ -61,12 +61,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -100,6 +102,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -111,8 +114,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1353,6 +1361,71 @@ fun SelectionBadge() {
 
 
 /**
+ * Scrollbar wiring for a lazy grid, isolated in its own composable so
+ * reading firstVisibleItemIndex/layoutInfo on every scroll frame only
+ * recomposes this small wrapper — not the whole grid screen (which
+ * previously re-ran its body, recreating the grid content lambda, per
+ * frame). Scroll values are read through [derivedStateOf] and the
+ * provider lambdas are only invoked inside it / in callbacks.
+ *
+ * [labelFor] receives (firstVisibleIndex, visibleCount) and returns the
+ * bubble label; each screen maps that to its own item/label rule.
+ */
+@Composable
+private fun GridFastScrollBar(
+    totalCount: Int,
+    reverseLayout: Boolean,
+    firstVisibleIndex: () -> Int,
+    visibleCount: () -> Int,
+    isScrolling: () -> Boolean,
+    labelFor: (firstVisibleIndex: Int, visibleCount: Int) -> String,
+    scrollToItem: suspend (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Providers capture the current item list/sort; keep the derived
+    // calculations pointed at the latest ones without recreating them.
+    val currentFirstVisible by rememberUpdatedState(firstVisibleIndex)
+    val currentVisibleCount by rememberUpdatedState(visibleCount)
+    val currentIsScrolling by rememberUpdatedState(isScrolling)
+    val currentLabelFor by rememberUpdatedState(labelFor)
+    val visible by remember(totalCount) {
+        derivedStateOf { currentVisibleCount() }
+    }
+    if (totalCount <= visible || visible <= 0) return
+    val fraction by remember(totalCount, reverseLayout) {
+        derivedStateOf {
+            visualScrollFraction(
+                currentFirstVisible(), currentVisibleCount(),
+                totalCount, reverseLayout
+            )
+        }
+    }
+    val label by remember(totalCount) {
+        derivedStateOf {
+            currentLabelFor(currentFirstVisible(), currentVisibleCount())
+        }
+    }
+    val scrolling by remember {
+        derivedStateOf { currentIsScrolling() }
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var seekJob by remember { mutableStateOf<Job?>(null) }
+    FastScrollBar(
+        fraction = fraction,
+        label = label,
+        scrolling = scrolling,
+        onSeek = { seekFraction ->
+            val target = firstVisibleIndexForFraction(
+                seekFraction, visibleCount(), totalCount, reverseLayout
+            )
+            seekJob?.cancel()
+            seekJob = scope.launch { scrollToItem(target) }
+        },
+        modifier = modifier
+    )
+}
+
+/**
  * Fast-scroll thumb on the right edge. Distraction-free: invisible when
  * idle, fades in while the grid scrolls (briefly on entry so it can be
  * discovered), thickens while dragged, and shows a bubble label whose
@@ -1505,6 +1578,15 @@ private fun MasonryScreen(
             // the first view shows the newest photos, and scrolling up
             // goes back in time. New photos extend the list downwards.
             val settings = LocalGallerySettings.current
+            // Decode thumbnails at roughly the on-screen cell size
+            // (bucketed for stable cache keys) instead of a fixed 512px:
+            // Adaptive(minCellDp) fits floor(width/minCell) columns, so
+            // the real cell is width/columns wide.
+            val screenWidthDp = LocalConfiguration.current.screenWidthDp
+            val columns = maxOf(1, screenWidthDp / settings.gridDensity.minCellDp)
+            val thumbnailPx = rememberThumbnailPx(
+                cellWidthDp = screenWidthDp.toFloat() / columns
+            )
             LazyVerticalStaggeredGrid(
                 columns = StaggeredGridCells.Adaptive(settings.gridDensity.minCellDp.dp),
                 state = gridState,
@@ -1530,7 +1612,11 @@ private fun MasonryScreen(
                                 onLongClick = { onToggleSelect(item) }
                             )
                     ) {
-                        MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
+                        MediaThumbnail(
+                            item = item,
+                            modifier = Modifier.fillMaxSize(),
+                            maxDimension = thumbnailPx
+                        )
                         if (item.key() in selected) {
                             SelectionBadge()
                         }
@@ -1546,33 +1632,22 @@ private fun MasonryScreen(
             // Fast scroll: thumb bottom = end of reading order (newest in
             // the default sort), top = start (oldest). Bubble label follows
             // the sort. See visualScrollFraction in GalleryLogic.
-            val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
-            if (items.size > visibleCount && visibleCount > 0) {
-                val scope = androidx.compose.runtime.rememberCoroutineScope()
-                var seekJob by remember { mutableStateOf<Job?>(null) }
-                val topIndex = topVisibleIndex(
-                    gridState.firstVisibleItemIndex, visibleCount,
-                    items.size, reverseLayout = true
-                )
-                FastScrollBar(
-                    fraction = visualScrollFraction(
-                        gridState.firstVisibleItemIndex, visibleCount,
-                        items.size, reverseLayout = true
-                    ),
-                    label = items.getOrNull(topIndex)
-                        ?.let { scrollBubbleLabel(it, sort) } ?: "",
-                    scrolling = gridState.isScrollInProgress,
-                    onSeek = { fraction ->
-                        val target = firstVisibleIndexForFraction(
-                            fraction, visibleCount, items.size,
-                            reverseLayout = true
-                        )
-                        seekJob?.cancel()
-                        seekJob = scope.launch { gridState.scrollToItem(target) }
-                    },
-                    modifier = Modifier.align(Alignment.CenterEnd)
-                )
-            }
+            GridFastScrollBar(
+                totalCount = items.size,
+                reverseLayout = true,
+                firstVisibleIndex = { gridState.firstVisibleItemIndex },
+                visibleCount = { gridState.layoutInfo.visibleItemsInfo.size },
+                isScrolling = { gridState.isScrollInProgress },
+                labelFor = { firstVisible, visible ->
+                    val topIndex = topVisibleIndex(
+                        firstVisible, visible, items.size, reverseLayout = true
+                    )
+                    items.getOrNull(topIndex)
+                        ?.let { scrollBubbleLabel(it, sort) } ?: ""
+                },
+                scrollToItem = { gridState.scrollToItem(it) },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
         }
     }
 }
@@ -1636,7 +1711,9 @@ private fun FolderListScreen(
                             item = folder.cover,
                             modifier = Modifier
                                 .size(72.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp)),
+                            // 72dp cover: ~192px on a typical phone density.
+                            maxDimension = 192
                         )
                         Column(Modifier.weight(1f)) {
                             Row(
@@ -1671,29 +1748,19 @@ private fun FolderListScreen(
                     }
                 }
             }
-            val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
-            if (folders.size > visibleCount && visibleCount > 0) {
-                val scope = androidx.compose.runtime.rememberCoroutineScope()
-                var seekJob by remember { mutableStateOf<Job?>(null) }
-                FastScrollBar(
-                    fraction = visualScrollFraction(
-                        gridState.firstVisibleItemIndex, visibleCount,
-                        folders.size, reverseLayout = false
-                    ),
-                    label = folders.getOrNull(gridState.firstVisibleItemIndex)
-                        ?.let { nameBubbleLabel(it.name) } ?: "",
-                    scrolling = gridState.isScrollInProgress,
-                    onSeek = { fraction ->
-                        val target = firstVisibleIndexForFraction(
-                            fraction, visibleCount, folders.size,
-                            reverseLayout = false
-                        )
-                        seekJob?.cancel()
-                        seekJob = scope.launch { gridState.scrollToItem(target) }
-                    },
-                    modifier = Modifier.align(Alignment.CenterEnd)
-                )
-            }
+            GridFastScrollBar(
+                totalCount = folders.size,
+                reverseLayout = false,
+                firstVisibleIndex = { gridState.firstVisibleItemIndex },
+                visibleCount = { gridState.layoutInfo.visibleItemsInfo.size },
+                isScrolling = { gridState.isScrollInProgress },
+                labelFor = { firstVisible, _ ->
+                    folders.getOrNull(firstVisible)
+                        ?.let { nameBubbleLabel(it.name) } ?: ""
+                },
+                scrollToItem = { gridState.scrollToItem(it) },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
         }
     }
 }
@@ -1713,6 +1780,10 @@ private fun PhotoGridScreen(
     onOpen: (Int) -> Unit
 ) {
     val settings = LocalGallerySettings.current
+    // Fixed 3 columns: cell is a third of the screen width.
+    val thumbnailPx = rememberThumbnailPx(
+        cellWidthDp = LocalConfiguration.current.screenWidthDp / 3f
+    )
     Column(Modifier.fillMaxSize()) {
         TopBar(title = folder.name, subtitle = "${folder.count} items", onBack = onBack)
         Box(Modifier.fillMaxSize().bottomBarInsets()) {
@@ -1724,7 +1795,10 @@ private fun PhotoGridScreen(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            items(folder.items.size) { index ->
+            items(
+                count = folder.items.size,
+                key = { folder.items[it].uri.toString() }
+            ) { index ->
                 val item = folder.items[index]
                 Box(
                     modifier = Modifier
@@ -1738,7 +1812,11 @@ private fun PhotoGridScreen(
                             onLongClick = { onToggleSelect(item) }
                         )
                 ) {
-                    MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
+                    MediaThumbnail(
+                        item = item,
+                        modifier = Modifier.fillMaxSize(),
+                        maxDimension = thumbnailPx
+                    )
                     if (item.key() in selected) {
                         SelectionBadge()
                     }
@@ -1751,31 +1829,21 @@ private fun PhotoGridScreen(
                 }
             }
         }
-        val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
-        if (folder.items.size > visibleCount && visibleCount > 0) {
-            val scope = androidx.compose.runtime.rememberCoroutineScope()
-            var seekJob by remember { mutableStateOf<Job?>(null) }
-            FastScrollBar(
-                fraction = visualScrollFraction(
-                    gridState.firstVisibleItemIndex, visibleCount,
-                    folder.items.size, reverseLayout = false
-                ),
-                label = folder.items.getOrNull(gridState.firstVisibleItemIndex)
+        GridFastScrollBar(
+            totalCount = folder.items.size,
+            reverseLayout = false,
+            firstVisibleIndex = { gridState.firstVisibleItemIndex },
+            visibleCount = { gridState.layoutInfo.visibleItemsInfo.size },
+            isScrolling = { gridState.isScrollInProgress },
+            labelFor = { firstVisible, _ ->
+                folder.items.getOrNull(firstVisible)
                     ?.let {
                         scrollBubbleLabel(it, SortOption.DATE_NEWEST_AT_BOTTOM)
-                    } ?: "",
-                scrolling = gridState.isScrollInProgress,
-                onSeek = { fraction ->
-                    val target = firstVisibleIndexForFraction(
-                        fraction, visibleCount, folder.items.size,
-                        reverseLayout = false
-                    )
-                    seekJob?.cancel()
-                    seekJob = scope.launch { gridState.scrollToItem(target) }
-                },
-                modifier = Modifier.align(Alignment.CenterEnd)
-            )
-        }
+                    } ?: ""
+            },
+            scrollToItem = { gridState.scrollToItem(it) },
+            modifier = Modifier.align(Alignment.CenterEnd)
+        )
         }
     }
 }
@@ -2007,9 +2075,9 @@ private fun ViewerScreen(
                     containerColor = overlay
                 ) { showInfo = !showInfo }
                 if (!current.isVideo) {
-                    ActionButton("Edit", color = Color.White, iconRes = R.drawable.ic_pencil, containerColor = overlay) { onEdit(current) }
+                    ActionButton("Edit", color = Color.White, iconRes = R.drawable.ic_sliders, containerColor = overlay) { onEdit(current) }
                 }
-                ActionButton("Rename", color = Color.White, iconRes = R.drawable.ic_pencil, containerColor = overlay) { onRename(current) }
+                ActionButton("Rename", color = Color.White, iconRes = R.drawable.ic_type, containerColor = overlay) { onRename(current) }
                 ActionButton("Move", color = Color.White, iconRes = R.drawable.ic_move, containerColor = overlay) { onTransfer(TransferMode.MOVE, current) }
                 ActionButton("Copy", color = Color.White, iconRes = R.drawable.ic_copy, containerColor = overlay) { onTransfer(TransferMode.COPY, current) }
                 ActionButton("Vault", color = Color.White, iconRes = R.drawable.ic_lock, containerColor = overlay) { onVault(current) }
@@ -2045,12 +2113,24 @@ private fun InfoPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.75f))
+            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+            .background(GalleryColors.Surface.copy(alpha = 0.96f))
             .bottomBarInsets()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        BasicText(item.name, style = GalleryType.Body)
+        // Same drag-handle + title pattern as the other sheets/popups.
+        Box(
+            Modifier
+                .align(Alignment.CenterHorizontally)
+                .clip(RoundedCornerShape(999.dp))
+                .background(GalleryColors.Divider)
+                .padding(horizontal = 22.dp, vertical = 2.dp)
+        ) {}
+        BasicText(
+            item.name, style = GalleryType.Title,
+            maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
         BasicText("Folder: ${item.bucketName}", style = GalleryType.Caption)
         BasicText("Taken: $date", style = GalleryType.Caption)
         BasicText("Type: ${item.mimeType.ifBlank { if (item.isVideo) "video" else "image" }}",
@@ -2688,7 +2768,13 @@ private fun SlideshowScreen(
         contentAlignment = Alignment.Center
     ) {
         if (item.isVideo) {
-            MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
+            // Full-screen poster: larger than a grid thumbnail, but no
+            // need for viewer-size decode of a video frame.
+            MediaThumbnail(
+                item = item,
+                modifier = Modifier.fillMaxSize(),
+                maxDimension = 1024
+            )
         } else {
             val bitmap by rememberBitmap(item, maxDimension = 2048)
             bitmap?.let { bmp ->
@@ -3029,29 +3115,19 @@ private fun VaultScreen(
                 }
             }
         }
-        val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
-        if (entries.size > visibleCount && visibleCount > 0) {
-            val scope = androidx.compose.runtime.rememberCoroutineScope()
-            var seekJob by remember { mutableStateOf<Job?>(null) }
-            FastScrollBar(
-                fraction = visualScrollFraction(
-                    gridState.firstVisibleItemIndex, visibleCount,
-                    entries.size, reverseLayout = false
-                ),
-                label = entries.getOrNull(gridState.firstVisibleItemIndex)
-                    ?.let { nameBubbleLabel(it.name) } ?: "",
-                scrolling = gridState.isScrollInProgress,
-                onSeek = { fraction ->
-                    val target = firstVisibleIndexForFraction(
-                        fraction, visibleCount, entries.size,
-                        reverseLayout = false
-                    )
-                    seekJob?.cancel()
-                    seekJob = scope.launch { gridState.scrollToItem(target) }
-                },
-                modifier = Modifier.align(Alignment.CenterEnd)
-            )
-        }
+        GridFastScrollBar(
+            totalCount = entries.size,
+            reverseLayout = false,
+            firstVisibleIndex = { gridState.firstVisibleItemIndex },
+            visibleCount = { gridState.layoutInfo.visibleItemsInfo.size },
+            isScrolling = { gridState.isScrollInProgress },
+            labelFor = { firstVisible, _ ->
+                entries.getOrNull(firstVisible)
+                    ?.let { nameBubbleLabel(it.name) } ?: ""
+            },
+            scrollToItem = { gridState.scrollToItem(it) },
+            modifier = Modifier.align(Alignment.CenterEnd)
+        )
         Box(
             Modifier.fillMaxSize().padding(12.dp),
             contentAlignment = Alignment.TopEnd
@@ -3165,9 +3241,27 @@ private fun VaultThumbnail(
 // Image loading: own memory+disk thumbnail cache, no image library
 // ---------------------------------------------------------------------------
 
+/**
+ * Bucketed thumbnail dimension for a grid cell [cellWidthDp] wide on
+ * this device. Callers that know their cell size pass the result as
+ * [MediaThumbnail]'s maxDimension; the default (384) suits the ~3-column
+ * grids in screens that don't compute it.
+ */
 @Composable
-fun MediaThumbnail(item: MediaItem, modifier: Modifier = Modifier) {
-    val bitmap by rememberBitmap(item, maxDimension = 512)
+private fun rememberThumbnailPx(cellWidthDp: Float): Int {
+    val density = LocalDensity.current.density
+    return remember(cellWidthDp, density) {
+        thumbnailBucketPx((cellWidthDp * density).roundToInt())
+    }
+}
+
+@Composable
+fun MediaThumbnail(
+    item: MediaItem,
+    modifier: Modifier = Modifier,
+    maxDimension: Int = 384
+) {
+    val bitmap by rememberBitmap(item, maxDimension = maxDimension)
     val bmp = bitmap
     if (bmp != null) {
         Image(
@@ -3181,10 +3275,22 @@ fun MediaThumbnail(item: MediaItem, modifier: Modifier = Modifier) {
     }
 }
 
+// Bounded decode concurrency: a fast fling composes dozens of cells at
+// once, and unbounded parallel loadThumbnail/disk decodes thrash IO and
+// CPU, starving the cells actually on screen. Waiting on the semaphore
+// is cancellable, so cells scrolled away before their turn never decode
+// at all. Viewer-size bitmaps get a smaller gate (they are ~25x the
+// bytes of a thumbnail and the pager preloads neighbours).
+private val thumbnailDecodeSemaphore = Semaphore(4)
+private val viewerDecodeSemaphore = Semaphore(2)
+
 /**
  * Loads a downscaled bitmap off the main thread, through [ThumbnailCache]
  * (memory LRU + capped disk cache for thumbnails; viewer-size is
  * memory-only). Cache misses fall back to the MediaStore load below.
+ *
+ * A memory-cache hit is the initial value, so recycled cells paint in
+ * the first frame with no placeholder flash or coroutine hop.
  */
 @Composable
 private fun rememberBitmap(
@@ -3193,15 +3299,35 @@ private fun rememberBitmap(
 ): androidx.compose.runtime.State<Bitmap?> {
     val appContext = LocalContext.current.applicationContext
     val cacheMb = LocalGallerySettings.current.thumbnailCacheMb
-    return produceState<Bitmap?>(
-        initialValue = null, item.uri, item.sizeBytes, maxDimension
-    ) {
+    val key = remember(item.uri, item.sizeBytes, item.dateTakenMillis, maxDimension) {
+        item.thumbnailKey(maxDimension)
+    }
+    val memoryHit = remember(key) { ThumbnailCache.getMemory(key) }
+    return produceState<Bitmap?>(initialValue = memoryHit, key) {
+        if (value != null) return@produceState
         value = withContext(Dispatchers.IO) {
             ThumbnailCache.configure(appContext, cacheMb)
-            val key = item.thumbnailKey(maxDimension)
-            ThumbnailCache.get(key, maxDimension) ?: loadBitmap(
-                appContext, item.uri, maxDimension
-            )?.also { ThumbnailCache.put(key, maxDimension, it) }
+            // Another cell may have decoded the same item meanwhile.
+            ThumbnailCache.getMemory(key) ?: run {
+                val semaphore = if (maxDimension > ThumbnailCache.DISK_MAX_DIMENSION) {
+                    viewerDecodeSemaphore
+                } else {
+                    thumbnailDecodeSemaphore
+                }
+                semaphore.withPermit {
+                    // loadThumbnail blocks and ignores cancellation, so
+                    // check before spending the decode and before
+                    // caching a result nobody is waiting for.
+                    if (!currentCoroutineContext().isActive) return@withPermit null
+                    ThumbnailCache.get(key, maxDimension) ?: loadBitmap(
+                        appContext, item.uri, maxDimension
+                    )?.also {
+                        if (currentCoroutineContext().isActive) {
+                            ThumbnailCache.put(key, maxDimension, it)
+                        }
+                    }
+                }
+            }
         }
     }
 }

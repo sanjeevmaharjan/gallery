@@ -142,7 +142,7 @@ fun MoreScreen(
         LibraryRow(
             iconRes = R.drawable.ic_map_pin,
             title = "Map",
-            subtitle = "Photos with GPS on an offline map",
+            subtitle = "Photos with GPS on a map (offline by default)",
             iconSizeDp = settings.iconSize.dp,
             onClick = onOpenMap
         )
@@ -567,6 +567,29 @@ fun SettingsScreen(
                 }
             }
 
+            SettingsSection("Map") {
+                ToggleRow(
+                    title = "Online map tiles",
+                    subtitle = "Off (default): fully offline map, no " +
+                        "network use. On: download map tiles from " +
+                        "OpenStreetMap for the area you view — your IP " +
+                        "address and viewed area go to OpenStreetMap's " +
+                        "tile server. Photo GPS is never uploaded; " +
+                        "markers stay on this device. Turning this off " +
+                        "stops all tile fetching.",
+                    checked = settings.onlineMapTiles
+                ) {
+                    // Toggling here is an explicit consent answer too,
+                    // so the first-open dialog never asks again.
+                    onSettingsChange(
+                        settings.copy(
+                            onlineMapTiles = it,
+                            onlineMapConsentAsked = true
+                        )
+                    )
+                }
+            }
+
             SettingsSection("Safety") {
                 ToggleRow(
                     title = "Confirm before delete",
@@ -622,9 +645,10 @@ fun SettingsScreen(
                 )
                 BasicText(
                     "Icons: Lucide (ISC/MIT). No Material UI, no account, " +
-                        "no ads, no cloud — the app does not even request " +
-                        "the INTERNET permission. Favorites, settings, and " +
-                        "the encrypted vault stay on this device.",
+                        "no ads, no cloud. The only network use is " +
+                        "OpenStreetMap map tiles, off unless you enable " +
+                        "them above. Favorites, settings, and the " +
+                        "encrypted vault stay on this device.",
                     style = GalleryType.Caption
                 )
                 ActionButton(

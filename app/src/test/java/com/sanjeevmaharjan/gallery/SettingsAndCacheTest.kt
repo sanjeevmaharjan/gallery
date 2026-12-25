@@ -21,6 +21,9 @@ class SettingsAndCacheTest {
         assertTrue(defaults.showVideoBadges)
         assertEquals(250, defaults.thumbnailCacheMb)
         assertEquals(SecondaryTabOption.FOLDERS, defaults.secondaryTab)
+        // Online map tiles: off and unasked until explicit consent.
+        assertFalse(defaults.onlineMapTiles)
+        assertFalse(defaults.onlineMapConsentAsked)
     }
 
     @Test
@@ -58,7 +61,9 @@ class SettingsAndCacheTest {
             videoAutoplay = true,
             showVideoBadges = false,
             thumbnailCacheMb = 500,
-            secondaryTab = SecondaryTabOption.VAULT
+            secondaryTab = SecondaryTabOption.VAULT,
+            onlineMapTiles = true,
+            onlineMapConsentAsked = true
         )
         assertEquals(custom, GallerySettings.fromMap(custom.toMap()))
     }
