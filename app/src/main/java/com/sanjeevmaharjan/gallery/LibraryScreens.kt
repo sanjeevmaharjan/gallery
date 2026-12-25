@@ -7,7 +7,11 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,14 +50,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Library tab: the generalized home for everything that is not the photo
- * river — Folders, Favorites, Vault, Trash, Settings. One clean list of
- * large labeled rows; no header line, photos keep the other tab.
+ * More tab: everything that does not need focus — secondary-tab chooser,
+ * the other views, Trash, Settings. Clean labeled rows, no header line.
+ * Photos is primary; Folders/Favorites/Vault live in the configurable
+ * secondary tab (and stay reachable from here too).
  */
 @Composable
-fun LibraryScreen(
+fun MoreScreen(
     folderCount: Int,
     favoriteCount: Int,
+    secondaryTab: SecondaryTabOption,
+    onChooseSecondary: (SecondaryTabOption) -> Unit,
     onOpenFolders: () -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenVault: () -> Unit,
@@ -77,26 +85,43 @@ fun LibraryScreen(
             .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        BasicText("Library", style = GalleryType.Title)
+        BasicText("More", style = GalleryType.Title)
+        BasicText(
+            "Secondary tab shows ${secondaryTab.label} — " +
+                "long-press it, or pick here:",
+            style = GalleryType.Caption
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SecondaryTabOption.entries.forEach { option ->
+                ActionButton(
+                    label = option.label,
+                    color = if (option == secondaryTab) {
+                        GalleryColors.Accent
+                    } else GalleryColors.TextPrimary,
+                    iconRes = secondaryIconRes(option),
+                    alwaysLabel = true
+                ) { onChooseSecondary(option) }
+            }
+        }
         Spacer(Modifier.height(4.dp))
         LibraryRow(
             iconRes = R.drawable.ic_folder,
             title = "Folders",
-            subtitle = "$folderCount folders",
+            subtitle = "$folderCount folders" + if (secondaryTab == SecondaryTabOption.FOLDERS) " · secondary tab" else "",
             iconSizeDp = settings.iconSize.dp,
             onClick = onOpenFolders
         )
         LibraryRow(
             iconRes = R.drawable.ic_heart,
             title = "Favorites",
-            subtitle = "$favoriteCount favorites",
+            subtitle = "$favoriteCount favorites" + if (secondaryTab == SecondaryTabOption.FAVORITES) " · secondary tab" else "",
             iconSizeDp = settings.iconSize.dp,
             onClick = onOpenFavorites
         )
         LibraryRow(
             iconRes = R.drawable.ic_lock,
             title = "Vault",
-            subtitle = "PIN-protected, encrypted",
+            subtitle = "PIN-protected, encrypted" + if (secondaryTab == SecondaryTabOption.VAULT) " · secondary tab" else "",
             iconSizeDp = settings.iconSize.dp,
             onClick = onOpenVault
         )
@@ -131,12 +156,22 @@ private fun LibraryRow(
     iconSizeDp: Int,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val rowScale by animateFloatAsState(
+        targetValue = if (pressed) 0.98f else 1f,
+        animationSpec = tween(120), label = "moreRowScale"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer(scaleX = rowScale, scaleY = rowScale)
             .clip(RoundedCornerShape(16.dp))
             .background(GalleryColors.Surface)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interaction, indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -294,7 +329,7 @@ fun TrashScreen(
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        // Above the floating Photos/Library pill.
+                        // Above the floating tab pill.
                         .padding(bottom = 84.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color.Black.copy(alpha = 0.85f))
@@ -440,10 +475,22 @@ fun SettingsScreen(
                 }
                 ToggleRow(
                     title = "Icon labels",
-                    subtitle = "Text next to icons in tabs and action bars",
+                    subtitle = "Off: only the focused tab shows its label. " +
+                        "On: all tab and action-bar labels show.",
                     checked = settings.showIconLabels
                 ) {
                     onSettingsChange(settings.copy(showIconLabels = it))
+                }
+                SegmentedRow(
+                    title = "Secondary tab shows",
+                    options = SecondaryTabOption.entries.map { it.label },
+                    selectedIndex = settings.secondaryTab.ordinal
+                ) { index ->
+                    onSettingsChange(
+                        settings.copy(
+                            secondaryTab = SecondaryTabOption.entries[index]
+                        )
+                    )
                 }
                 SegmentedRow(
                     title = "Grid density",

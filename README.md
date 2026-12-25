@@ -3,7 +3,7 @@
 A personal Android gallery app, built because the existing ones are bad:
 bloated, ad-filled, cloud-pushing, or hiding every control in a menu.
 
-Masonry first, everything else in Library. Fast. Offline. Yours.
+Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
 
 ## Design principles
 
@@ -18,7 +18,7 @@ Masonry first, everything else in Library. Fast. Offline. Yours.
 - **Visible controls.** Actions are buttons in a bottom bar (Share /
   Favorite / Info / Delete), not mystery icons buried in overflow menus or
   long-presses. Icon labels are a setting, off by default for a clean look;
-  Library/Settings lists are always labeled.
+  More/Settings lists are always labeled.
 - **One icon library: Lucide.** All icons are [Lucide](https://lucide.dev)
   (ISC/MIT, see `NOTICE`), vendored as vector drawables in
   `res/drawable/ic_*.xml` — no Material icons, no icon-font dependency.
@@ -39,11 +39,16 @@ Masonry first, everything else in Library. Fast. Offline. Yours.
 - Permission flow (Android 13+ granular media permissions, limited-access
   "selected photos" on Android 14+, legacy fallback)
 - Masonry home screen (all photos/videos, ascending date, newest at bottom,
-  scroll up for older) and a two-tab floating pill: Photos | Library.
-  Library holds Folders, Favorites, Vault, Trash, and Settings as large
-  labeled rows with counts. Scroll position is kept per screen (and per
-  folder, and when returning from the viewer). Back from a Library
-  sub-screen returns to Library; back from Library returns to Photos.
+  scroll up for older) and a three-tab floating pill: Photos | Secondary
+  (Folders/Favorites/Vault, configurable + persisted, default Folders) |
+  More (chooser, other views, Trash, Settings). Focused tab label expands
+  with animation; screen transitions fade/rise, sheets slide up, buttons
+  and rows press-scale, selection badges pop in — all 120-250ms, nothing
+  looping. Folders is a nested list (cover, name, count, latest date)
+  under a compact switcher header; Favorites/Vault nest the same way.
+  Scroll position is kept per screen (and per folder, and when returning
+  from the viewer). Back: folder grid to Folders, Trash/Settings to More,
+  tabs to Photos.
 - Fast-scroll bar on the right edge of the grids: invisible when idle,
   fades in while scrolling, drag the thumb (or tap the track) to jump.
   The bubble label follows the sort — month/year when sorted by date,
@@ -63,7 +68,7 @@ Masonry first, everything else in Library. Fast. Offline. Yours.
   Share, Favorite, Info (incl. EXIF camera/ISO/aperture/exposure/focal
   length/date; GPS only if Android exposes it), Edit, Rename, Move, Copy,
   Vault, Slideshow, Delete
-- Favorites: persisted locally, under Library
+- Favorites: persisted locally, a secondary-tab view
 - Delete with trash: Android 11+ system trash consent, Undo restores;
   pre-Android-11 falls back to direct delete
 - Multi-select: long-press in masonry/folder grid, then Share / Favorite /
@@ -81,10 +86,10 @@ Masonry first, everything else in Library. Fast. Offline. Yours.
 - Basic editor: rotate 90°, straighten ±15°, center-crop presets
   (Full/Square/4:3/3:4/16:9), saves a copy to Pictures/GalleryEdited.
   No free-form crop handles or filters yet.
-- Trash (Library): Android 11+ trashed items with counts, tap to select,
+- Trash (More): Android 11+ trashed items with counts, tap to select,
   Restore, Delete forever, Empty trash — all through the system consent
   dialogs. Below Android 11 it explains itself instead of pretending.
-- Settings (Library), persisted and applied live: icon size
+- Settings (More), persisted and applied live: secondary-tab choice, icon size
   (small/medium/large), icon labels on/off (off by default), grid density
   (compact/comfortable/large), video duration badges, default sort,
   slideshow interval (2/3/5/10s), video autoplay, confirm before delete,
@@ -98,7 +103,8 @@ Masonry first, everything else in Library. Fast. Offline. Yours.
 - Slideshow: auto-advance at the settings interval, Pause/Play, Prev/Next
 - Adaptive launcher icon (vector masonry tiles)
 - Unit tests for folder grouping, sorting, search, selection, favorites,
-  hidden folders, rename validation, slideshow, crop math, fast-scroll
+  hidden folders, rename validation, slideshow, crop math, secondary-tab
+  persistence + focused-label logic, fast-scroll
   thumb mapping (incl. the reversed masonry), bubble labels, the viewer
   swipe map, settings defaults/round-trip, and thumbnail cache
   key/eviction logic

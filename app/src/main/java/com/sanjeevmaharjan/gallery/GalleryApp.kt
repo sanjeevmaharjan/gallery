@@ -70,7 +70,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -101,8 +114,8 @@ import android.widget.VideoView
 /** Simple in-app navigation: tabs -> folder grid -> viewer, plus tools. */
 sealed interface Screen {
     data object Photos : Screen
-    /** Generalized second tab: Folders, Favorites, Vault, Trash, Settings. */
-    data object Library : Screen
+    /** Third tab: Settings, Trash, secondary-tab chooser, other views. */
+    data object More : Screen
     data object Folders : Screen
     data object Favorites : Screen
     data object Vault : Screen
@@ -156,6 +169,17 @@ fun GalleryApp(
         mutableStateOf<Pair<TransferMode, List<MediaItem>>?>(null)
     }
     var renameTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var showSecondaryChooser by remember { mutableStateOf(false) }
+
+    fun secondaryScreen(option: SecondaryTabOption): Screen = when (option) {
+        SecondaryTabOption.FOLDERS -> Screen.Folders
+        SecondaryTabOption.FAVORITES -> Screen.Favorites
+        SecondaryTabOption.VAULT -> Screen.Vault
+    }
+    fun chooseSecondary(option: SecondaryTabOption) {
+        updateSettings(settings.copy(secondaryTab = option))
+        screen = secondaryScreen(option)
+    }
     // Delete confirmation (Settings > Confirm before delete).
     var pendingDelete by remember {
         mutableStateOf<Pair<List<MediaItem>, () -> Unit>?>(null)
@@ -315,9 +339,8 @@ fun GalleryApp(
                 is Screen.Slideshow -> current.back
                 is Screen.Editor -> current.back
                 is Screen.FolderGrid -> Screen.Folders
-                // Library sub-screens go back to Library; Library to Photos.
-                is Screen.Folders, is Screen.Favorites, is Screen.Vault,
-                is Screen.Trash, is Screen.Settings -> Screen.Library
+                // More sub-screens go back to More; tabs go back to Photos.
+                is Screen.Trash, is Screen.Settings -> Screen.More
                 else -> Screen.Photos
             }
         }
@@ -325,6 +348,25 @@ fun GalleryApp(
 
     CompositionLocalProvider(LocalGallerySettings provides settings) {
     Box(Modifier.fillMaxSize()) {
+        // Tab/screen transition: fade + slight rise on entry (200ms).
+        // Grid scroll states are hoisted above this and rememberSaveable,
+        // so animating a wrapper never resets scroll position.
+        val screenKey = screen::class.simpleName ?: "screen"
+        var entered by remember(screenKey) { mutableStateOf(false) }
+        LaunchedEffect(screenKey) { entered = true }
+        val entryAlpha by animateFloatAsState(
+            targetValue = if (entered) 1f else 0f,
+            animationSpec = tween(200), label = "screenEntryAlpha"
+        )
+        val entryOffset by animateFloatAsState(
+            targetValue = if (entered) 0f else 24f,
+            animationSpec = tween(220), label = "screenEntryOffset"
+        )
+        Box(
+            Modifier.fillMaxSize().graphicsLayer(
+                alpha = entryAlpha, translationY = entryOffset
+            )
+        ) {
         when (val current = screen) {
             is Screen.Photos -> MasonryScreen(
                 items = visibleItems,
@@ -341,37 +383,73 @@ fun GalleryApp(
                 }
             )
 
-            is Screen.Favorites -> MasonryScreen(
-                items = favoriteItems,
-                loading = loading,
-                gridState = favoritesGridState,
-                sort = sort,
-                selected = selection,
-                emptyText = "No favorites yet. Open a photo and tap Favorite.",
-                onToggleSelect = { selection = toggleSelection(selection, it.key()) },
-                onOpen = { index ->
-                    screen = Screen.Viewer(favoriteItems, index, back = Screen.Favorites)
+            is Screen.Favorites -> Column(Modifier.fillMaxSize().topBarInsets()) {
+                SecondaryHeader(
+                    current = SecondaryTabOption.FAVORITES,
+                    subtitle = "${favoriteItems.size} favorites",
+                    onChoose = ::chooseSecondary
+                )
+                Box(Modifier.weight(1f)) {
+                    MasonryScreen(
+                        items = favoriteItems,
+                        loading = loading,
+                        gridState = favoritesGridState,
+                        sort = sort,
+                        selected = selection,
+                        topInset = false,
+                        emptyText = "No favorites yet. Open a photo and tap Favorite.",
+                        onToggleSelect = {
+                            selection = toggleSelection(selection, it.key())
+                        },
+                        onOpen = { index ->
+                            screen = Screen.Viewer(
+                                favoriteItems, index, back = Screen.Favorites
+                            )
+                        }
+                    )
                 }
-            )
+            }
 
-            is Screen.Folders -> FolderListScreen(
-                folders = shownFolders,
-                loading = loading,
-                gridState = foldersGridState,
-                onOpen = { screen = Screen.FolderGrid(it) }
-            )
+            is Screen.Folders -> Column(Modifier.fillMaxSize().topBarInsets()) {
+                SecondaryHeader(
+                    current = SecondaryTabOption.FOLDERS,
+                    subtitle = "${shownFolders.size} folders",
+                    onChoose = ::chooseSecondary
+                )
+                Box(Modifier.weight(1f)) {
+                    FolderListScreen(
+                        folders = shownFolders,
+                        loading = loading,
+                        gridState = foldersGridState,
+                        topInset = false,
+                        onOpen = { screen = Screen.FolderGrid(it) }
+                    )
+                }
+            }
 
-            is Screen.Vault -> VaultScreen(
-                store = store,
-                vault = vault,
-                gridState = vaultGridState,
-                onNotice = ::showNotice,
-                onReload = onReload
-            )
+            is Screen.Vault -> Column(Modifier.fillMaxSize().topBarInsets()) {
+                SecondaryHeader(
+                    current = SecondaryTabOption.VAULT,
+                    subtitle = "PIN-protected, encrypted",
+                    onChoose = ::chooseSecondary
+                )
+                Box(Modifier.weight(1f)) {
+                    VaultScreen(
+                        store = store,
+                        vault = vault,
+                        gridState = vaultGridState,
+                        topInset = false,
+                        onNotice = ::showNotice,
+                        onReload = onReload
+                    )
+                }
+            }
 
-            is Screen.Library -> LibraryScreen(
+            is Screen.More -> MoreScreen(
                 folderCount = shownFolders.size,
                 favoriteCount = favoriteItems.size,
+                secondaryTab = settings.secondaryTab,
+                onChooseSecondary = ::chooseSecondary,
                 onOpenFolders = { screen = Screen.Folders },
                 onOpenFavorites = { screen = Screen.Favorites },
                 onOpenVault = { screen = Screen.Vault },
@@ -381,7 +459,7 @@ fun GalleryApp(
 
             is Screen.Trash -> TrashScreen(
                 gridState = trashGridState,
-                onBack = { screen = Screen.Library },
+                onBack = { screen = Screen.More },
                 onNotice = ::showNotice,
                 onReload = onReload
             )
@@ -403,7 +481,7 @@ fun GalleryApp(
                 photoCount = allItemsRaw.count { !it.isVideo },
                 videoCount = allItemsRaw.count { it.isVideo },
                 totalSizeBytes = allItemsRaw.sumOf { it.sizeBytes },
-                onBack = { screen = Screen.Library },
+                onBack = { screen = Screen.More },
                 onNotice = ::showNotice
             )
 
@@ -460,21 +538,30 @@ fun GalleryApp(
                 onNotice = ::showNotice
             )
         }
+        }
 
-        // Floating 2-tab pill: Photos | Library (no header line). Shown on
-        // Photos, Library, and Library sub-screens (Library selected).
+        // Floating 3-tab pill: Photos | Secondary (configurable) | More.
+        // Focused tab shows its label (animated); see tabLabelVisible.
         val tab = when (screen) {
             is Screen.Photos -> "Photos"
-            is Screen.Library, is Screen.Folders, is Screen.Favorites,
-            is Screen.Vault, is Screen.Trash, is Screen.Settings -> "Library"
+            is Screen.Folders, is Screen.Favorites, is Screen.Vault,
+            is Screen.FolderGrid -> "Secondary"
+            is Screen.More, is Screen.Trash, is Screen.Settings -> "More"
             else -> null
         }
         if (tab != null && selection.isEmpty()) {
-            FloatingTabs(selected = tab) { chosen ->
-                screen = if (chosen == "Library") {
-                    Screen.Library
-                } else Screen.Photos
-            }
+            FloatingTabs(
+                selected = tab,
+                secondary = settings.secondaryTab,
+                onSelect = { chosen ->
+                    screen = when (chosen) {
+                        "Secondary" -> secondaryScreen(settings.secondaryTab)
+                        "More" -> Screen.More
+                        else -> Screen.Photos
+                    }
+                },
+                onLongPressSecondary = { showSecondaryChooser = true }
+            )
             if (screen is Screen.Photos || screen is Screen.Favorites) {
                 Box(
                     Modifier.fillMaxSize().topBarInsets().padding(12.dp),
@@ -616,7 +703,7 @@ fun GalleryApp(
                     )
                     BasicText(
                         "Android keeps trashed items about 30 days; " +
-                            "restore them from Library > Trash.",
+                            "restore them from More > Trash.",
                         style = GalleryType.Caption
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -639,11 +726,53 @@ fun GalleryApp(
             }
         }
 
-        // Notice toast with optional Undo (trash restore).
+        // Secondary-tab chooser (long-press the secondary tab).
+        if (showSecondaryChooser) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
+                    .screenInsets(),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Column(
+                    Modifier
+                        .padding(16.dp)
+                        .entrySlide()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(GalleryColors.Surface)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BasicText("Secondary tab shows", style = GalleryType.Title)
+                    SecondaryTabOption.entries.forEach { option ->
+                        ActionButton(
+                            label = option.label,
+                            color = if (option == settings.secondaryTab) {
+                                GalleryColors.Accent
+                            } else GalleryColors.TextPrimary,
+                            iconRes = secondaryIconRes(option),
+                            alwaysLabel = true
+                        ) {
+                            showSecondaryChooser = false
+                            chooseSecondary(option)
+                        }
+                    }
+                    ActionButton(
+                        "Cancel", iconRes = R.drawable.ic_x, alwaysLabel = true
+                    ) { showSecondaryChooser = false }
+                }
+            }
+        }
+
+        // Notice toast with optional Undo (trash restore), slides/fades in.
+        AnimatedVisibility(
+            visible = notice != null,
+            enter = slideInVertically(tween(200)) { -it } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(180)) { -it } + fadeOut(tween(180)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
         notice?.let { text ->
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
                     .topBarInsets()
                     .padding(16.dp)
                     .clip(RoundedCornerShape(10.dp))
@@ -669,6 +798,7 @@ fun GalleryApp(
                 }
             }
         }
+        }
     }
     }
 }
@@ -683,6 +813,28 @@ fun GalleryApp(
 fun Modifier.topBarInsets(): Modifier = this.statusBarsPadding()
 fun Modifier.bottomBarInsets(): Modifier = this.navigationBarsPadding()
 fun Modifier.screenInsets(): Modifier = this.safeDrawingPadding()
+
+/** Slide-up + fade entry for sheets/dialogs (220ms, runs once). */
+@Composable
+fun Modifier.entrySlide(): Modifier {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val alpha by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(200), label = "entrySlideAlpha"
+    )
+    val offsetY by animateFloatAsState(
+        targetValue = if (shown) 0f else 48f,
+        animationSpec = tween(220), label = "entrySlideOffset"
+    )
+    return this.graphicsLayer(alpha = alpha, translationY = offsetY)
+}
+
+fun secondaryIconRes(option: SecondaryTabOption): Int = when (option) {
+    SecondaryTabOption.FOLDERS -> R.drawable.ic_folder
+    SecondaryTabOption.FAVORITES -> R.drawable.ic_heart
+    SecondaryTabOption.VAULT -> R.drawable.ic_lock
+}
 
 /**
  * Lucide icon (vendored vector drawables in res/drawable, ISC/MIT — see
@@ -775,13 +927,23 @@ fun ActionButton(
 ) {
     val settings = LocalGallerySettings.current
     val showLabel = alwaysLabel || settings.showIconLabels || iconRes == null
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = tween(120), label = "buttonPressScale"
+    )
     Row(
         modifier = Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .graphicsLayer(scaleX = pressScale, scaleY = pressScale)
             .clip(RoundedCornerShape(10.dp))
             .background(GalleryColors.SurfacePressed)
             .semantics { contentDescription = label }
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interaction, indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
@@ -801,11 +963,19 @@ fun ActionButton(
 
 
 /**
- * Floating tab pill, overlaid on the content instead of taking a whole
- * header line — photos get the full screen.
+ * Floating 3-tab pill: Photos (primary) | Secondary (configurable:
+ * Folders/Favorites/Vault, long-press to change) | More. Focused tab
+ * shows its label with an animated expand; unfocused tabs are icon-only
+ * unless the icon-labels setting is on (then all labels show).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FloatingTabs(selected: String, onSelect: (String) -> Unit) {
+private fun FloatingTabs(
+    selected: String,
+    secondary: SecondaryTabOption,
+    onSelect: (String) -> Unit,
+    onLongPressSecondary: () -> Unit
+) {
     Box(
         Modifier
             .fillMaxSize()
@@ -817,55 +987,162 @@ private fun FloatingTabs(selected: String, onSelect: (String) -> Unit) {
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.Black.copy(alpha = 0.72f))
-                .horizontalScroll(rememberScrollState())
+                .animateContentSize(tween(220))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            listOf(
-                "Photos" to R.drawable.ic_image,
-                "Library" to R.drawable.ic_library
-            ).forEach { (label, iconRes) ->
-                TabPill(label, iconRes, selected = label == selected) {
-                    onSelect(label)
+            TabPill(
+                label = "Photos", iconRes = R.drawable.ic_image,
+                selected = selected == "Photos"
+            ) { onSelect("Photos") }
+            TabPill(
+                label = secondary.label,
+                iconRes = secondaryIconRes(secondary),
+                selected = selected == "Secondary",
+                onLongClick = onLongPressSecondary
+            ) { onSelect("Secondary") }
+            TabPill(
+                label = "More", iconRes = R.drawable.ic_ellipsis,
+                selected = selected == "More"
+            ) { onSelect("More") }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TabPill(
+    label: String,
+    iconRes: Int,
+    selected: Boolean,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    val settings = LocalGallerySettings.current
+    val contentColor =
+        if (selected) GalleryColors.Background else GalleryColors.TextPrimary
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) GalleryColors.Accent else Color.Transparent,
+        animationSpec = tween(200), label = "tabPillBackground"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.12f else 1f,
+        animationSpec = tween(200), label = "tabPillIconScale"
+    )
+    Row(
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(bgColor)
+            .semantics { contentDescription = label }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .animateContentSize(tween(220))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+    ) {
+        Box(
+            Modifier.graphicsLayer(scaleX = iconScale, scaleY = iconScale)
+        ) {
+            GalleryIcon(
+                iconRes, contentDescription = null, tint = contentColor,
+                size = settings.iconSize.dp.dp
+            )
+        }
+        AnimatedVisibility(
+            visible = tabLabelVisible(selected, settings.showIconLabels),
+            enter = expandHorizontally(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkHorizontally(tween(200)) + fadeOut(tween(140))
+        ) {
+            BasicText(
+                label, style = GalleryType.Button.copy(color = contentColor),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * Compact nested header for the secondary tab: current view name + count
+ * and small switcher chips (Folders/Favorites/Vault). Tapping a chip
+ * swaps the secondary view in place and persists the choice — this is
+ * what makes Folders/Favorites/Vault feel nested, not top-level pages.
+ */
+@Composable
+private fun SecondaryHeader(
+    current: SecondaryTabOption,
+    subtitle: String,
+    onChoose: (SecondaryTabOption) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(Modifier.weight(1f)) {
+            BasicText(current.label, style = GalleryType.Title, maxLines = 1)
+            BasicText(subtitle, style = GalleryType.Caption, maxLines = 1)
+        }
+        SecondaryTabOption.entries.forEach { option ->
+            val isCurrent = option == current
+            val chipBg by animateColorAsState(
+                targetValue = if (isCurrent) {
+                    GalleryColors.Accent
+                } else GalleryColors.Surface,
+                animationSpec = tween(200), label = "secondaryChipBg"
+            )
+            Row(
+                modifier = Modifier
+                    .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(chipBg)
+                    .semantics { contentDescription = option.label }
+                    .clickable { if (!isCurrent) onChoose(option) }
+                    .animateContentSize(tween(200))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(
+                    5.dp, Alignment.CenterHorizontally
+                )
+            ) {
+                GalleryIcon(
+                    secondaryIconRes(option), contentDescription = null,
+                    tint = if (isCurrent) {
+                        GalleryColors.Background
+                    } else GalleryColors.TextPrimary,
+                    size = LocalGallerySettings.current.iconSize.dp.dp
+                )
+                AnimatedVisibility(
+                    visible = isCurrent,
+                    enter = expandHorizontally(tween(200)) + fadeIn(tween(160)),
+                    exit = shrinkHorizontally(tween(180)) + fadeOut(tween(120))
+                ) {
+                    BasicText(
+                        option.label,
+                        style = GalleryType.Button.copy(
+                            color = GalleryColors.Background
+                        ),
+                        maxLines = 1
+                    )
                 }
             }
         }
     }
 }
 
-@Composable
-private fun TabPill(
-    label: String,
-    iconRes: Int,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val settings = LocalGallerySettings.current
-    val contentColor =
-        if (selected) GalleryColors.Background else GalleryColors.TextPrimary
-    Row(
-        modifier = Modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) GalleryColors.Accent else Color.Transparent)
-            .semantics { contentDescription = label }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-    ) {
-        GalleryIcon(
-            iconRes, contentDescription = null, tint = contentColor,
-            size = settings.iconSize.dp.dp
-        )
-        if (settings.showIconLabels) {
-            BasicText(label, style = GalleryType.Button.copy(color = contentColor))
-        }
-    }
-}
 
 @Composable
 fun SelectionBadge() {
+    AnimatedVisibility(
+        visible = true,
+        enter = scaleIn(tween(160), initialScale = 0.6f) + fadeIn(tween(140)),
+        exit = fadeOut(tween(120))
+    ) {
     Box(
         Modifier
             .fillMaxSize()
@@ -884,6 +1161,7 @@ fun SelectionBadge() {
                 tint = GalleryColors.Background, size = 16.dp
             )
         }
+    }
     }
 }
 
@@ -1010,10 +1288,14 @@ private fun MasonryScreen(
     sort: SortOption,
     selected: Set<String>,
     emptyText: String,
+    topInset: Boolean = true,
     onToggleSelect: (MediaItem) -> Unit,
     onOpen: (Int) -> Unit
 ) {
-    Box(Modifier.fillMaxSize().topBarInsets()) {
+    Box(
+        if (topInset) Modifier.fillMaxSize().topBarInsets()
+        else Modifier.fillMaxSize()
+    ) {
         if (!loading && items.isEmpty()) {
             EmptyMessage(emptyText)
         } else {
@@ -1104,52 +1386,88 @@ private fun FolderListScreen(
     folders: List<MediaFolder>,
     loading: Boolean,
     gridState: LazyGridState,
+    topInset: Boolean = true,
     onOpen: (MediaFolder) -> Unit
 ) {
-    Box(Modifier.fillMaxSize().topBarInsets()) {
+    // Nested layout: full-width list rows (cover, name, count, latest
+    // date) — reads as a collection index inside the secondary tab,
+    // distinct from the Photos masonry. Scroll state + fast scrollbar
+    // behave as before.
+    Box(
+        if (topInset) Modifier.fillMaxSize().topBarInsets()
+        else Modifier.fillMaxSize()
+    ) {
         if (!loading && folders.isEmpty()) {
             EmptyMessage("No photos or videos found on this device.")
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = GridCells.Fixed(1),
                 state = gridState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 84.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 84.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(folders, key = { it.bucketId }) { folder ->
-                    Column(
+                    val latest = remember(folder.bucketId, folder.cover.dateTakenMillis) {
+                        SimpleDateFormat("MMM d, yyyy", Locale.US)
+                            .format(Date(folder.cover.dateTakenMillis))
+                    }
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val rowScale by animateFloatAsState(
+                        targetValue = if (pressed) 0.98f else 1f,
+                        animationSpec = tween(120), label = "folderRowScale"
+                    )
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
+                            .fillMaxWidth()
+                            .graphicsLayer(scaleX = rowScale, scaleY = rowScale)
+                            .clip(RoundedCornerShape(16.dp))
                             .background(GalleryColors.Surface)
-                            .clickable { onOpen(folder) }
-                            .padding(8.dp)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null
+                            ) { onOpen(folder) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         MediaThumbnail(
                             item = folder.cover,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(4f / 3f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(72.dp)
+                                .clip(RoundedCornerShape(12.dp))
                         )
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            GalleryIcon(
-                                R.drawable.ic_folder, contentDescription = null,
-                                tint = GalleryColors.Accent, size = 16.dp
-                            )
+                        Column(Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                GalleryIcon(
+                                    R.drawable.ic_folder,
+                                    contentDescription = null,
+                                    tint = GalleryColors.Accent, size = 16.dp
+                                )
+                                BasicText(
+                                    folder.name,
+                                    style = GalleryType.Body,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
                             BasicText(
-                                folder.name,
-                                style = GalleryType.Body,
+                                "${folder.count} items · latest $latest",
+                                style = GalleryType.Caption,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        BasicText("${folder.count} items", style = GalleryType.Caption)
+                        GalleryIcon(
+                            R.drawable.ic_chevron_right,
+                            contentDescription = null,
+                            tint = GalleryColors.TextSecondary, size = 18.dp
+                        )
                     }
                 }
             }
@@ -1574,6 +1892,7 @@ private fun SelectionBar(
     ) {
         Row(
             modifier = Modifier
+                .entrySlide()
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color.Black.copy(alpha = 0.85f))
                 .horizontalScroll(rememberScrollState())
@@ -1640,6 +1959,7 @@ private fun ToolsPanel(
         Column(
             Modifier
                 .fillMaxWidth()
+                .entrySlide()
                 .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                 .background(GalleryColors.Surface)
                 .bottomBarInsets()
@@ -1731,6 +2051,7 @@ private fun DestinationPicker(
         Column(
             Modifier
                 .fillMaxWidth()
+                .entrySlide()
                 .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                 .background(GalleryColors.Surface)
                 .bottomBarInsets()
@@ -2112,6 +2433,7 @@ private fun VaultScreen(
     store: GalleryStore,
     vault: Vault,
     gridState: LazyGridState,
+    topInset: Boolean = true,
     onNotice: (String) -> Unit,
     onReload: () -> Unit
 ) {
@@ -2181,7 +2503,10 @@ private fun VaultScreen(
         return
     }
 
-    Box(Modifier.fillMaxSize().topBarInsets()) {
+    Box(
+        if (topInset) Modifier.fillMaxSize().topBarInsets()
+        else Modifier.fillMaxSize()
+    ) {
         if (entries.isEmpty()) {
             EmptyMessage(
                 "Vault is empty. Open a photo and tap Vault, or long-press " +

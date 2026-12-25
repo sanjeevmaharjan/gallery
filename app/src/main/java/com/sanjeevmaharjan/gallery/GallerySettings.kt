@@ -15,6 +15,20 @@ enum class IconSizeOption(val label: String, val dp: Int) {
     LARGE("Large", 24)
 }
 
+/** What the configurable secondary tab shows. Persisted; default Folders. */
+enum class SecondaryTabOption(val label: String) {
+    FOLDERS("Folders"),
+    FAVORITES("Favorites"),
+    VAULT("Vault")
+}
+
+/**
+ * Tab label dynamics: with icon labels OFF (default) only the focused tab
+ * shows its label (animated expand); with labels ON every tab is labeled.
+ */
+fun tabLabelVisible(selected: Boolean, showIconLabels: Boolean): Boolean =
+    selected || showIconLabels
+
 enum class GridDensityOption(val label: String, val minCellDp: Int) {
     COMPACT("Compact", 90),
     COMFORTABLE("Comfortable", 120),
@@ -30,7 +44,8 @@ data class GallerySettings(
     val confirmBeforeDelete: Boolean = true,
     val videoAutoplay: Boolean = false,
     val showVideoBadges: Boolean = true,
-    val thumbnailCacheMb: Int = 250
+    val thumbnailCacheMb: Int = 250,
+    val secondaryTab: SecondaryTabOption = SecondaryTabOption.FOLDERS
 ) {
     fun toMap(): Map<String, String> = mapOf(
         KEY_ICON_SIZE to iconSize.name,
@@ -41,7 +56,8 @@ data class GallerySettings(
         KEY_CONFIRM_DELETE to confirmBeforeDelete.toString(),
         KEY_VIDEO_AUTOPLAY to videoAutoplay.toString(),
         KEY_VIDEO_BADGES to showVideoBadges.toString(),
-        KEY_CACHE_MB to thumbnailCacheMb.toString()
+        KEY_CACHE_MB to thumbnailCacheMb.toString(),
+        KEY_SECONDARY_TAB to secondaryTab.name
     )
 
     companion object {
@@ -54,11 +70,12 @@ data class GallerySettings(
         const val KEY_VIDEO_AUTOPLAY = "settings_video_autoplay"
         const val KEY_VIDEO_BADGES = "settings_show_video_badges"
         const val KEY_CACHE_MB = "settings_thumbnail_cache_mb"
+        const val KEY_SECONDARY_TAB = "settings_secondary_tab"
 
         val ALL_KEYS = listOf(
             KEY_ICON_SIZE, KEY_SHOW_LABELS, KEY_GRID_DENSITY, KEY_DEFAULT_SORT,
             KEY_SLIDESHOW_SECONDS, KEY_CONFIRM_DELETE, KEY_VIDEO_AUTOPLAY,
-            KEY_VIDEO_BADGES, KEY_CACHE_MB
+            KEY_VIDEO_BADGES, KEY_CACHE_MB, KEY_SECONDARY_TAB
         )
 
         /** Allowed discrete choices, shared by UI and validation. */
@@ -89,7 +106,10 @@ data class GallerySettings(
                     ?: defaults.showVideoBadges,
                 thumbnailCacheMb = map[KEY_CACHE_MB]?.toIntOrNull()
                     ?.takeIf { it in CACHE_MB_CHOICES }
-                    ?: defaults.thumbnailCacheMb
+                    ?: defaults.thumbnailCacheMb,
+                secondaryTab = enumOrDefault(
+                    map[KEY_SECONDARY_TAB], defaults.secondaryTab
+                )
             )
         }
 

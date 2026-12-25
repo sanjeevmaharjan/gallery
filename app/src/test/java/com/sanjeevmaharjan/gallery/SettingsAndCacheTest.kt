@@ -20,6 +20,30 @@ class SettingsAndCacheTest {
         assertFalse(defaults.videoAutoplay)
         assertTrue(defaults.showVideoBadges)
         assertEquals(250, defaults.thumbnailCacheMb)
+        assertEquals(SecondaryTabOption.FOLDERS, defaults.secondaryTab)
+    }
+
+    @Test
+    fun `secondary tab choice persists and invalid falls back`() {
+        val custom = GallerySettings(
+            secondaryTab = SecondaryTabOption.FAVORITES
+        )
+        assertEquals(custom, GallerySettings.fromMap(custom.toMap()))
+        val bad = mapOf(GallerySettings.KEY_SECONDARY_TAB to "TRASH")
+        assertEquals(
+            SecondaryTabOption.FOLDERS,
+            GallerySettings.fromMap(bad).secondaryTab
+        )
+    }
+
+    @Test
+    fun `tab label shows when focused, or always when labels on`() {
+        // Labels off (default): focused only.
+        assertTrue(tabLabelVisible(selected = true, showIconLabels = false))
+        assertFalse(tabLabelVisible(selected = false, showIconLabels = false))
+        // Labels on: everything labeled.
+        assertTrue(tabLabelVisible(selected = true, showIconLabels = true))
+        assertTrue(tabLabelVisible(selected = false, showIconLabels = true))
     }
 
     @Test
@@ -33,7 +57,8 @@ class SettingsAndCacheTest {
             confirmBeforeDelete = false,
             videoAutoplay = true,
             showVideoBadges = false,
-            thumbnailCacheMb = 500
+            thumbnailCacheMb = 500,
+            secondaryTab = SecondaryTabOption.VAULT
         )
         assertEquals(custom, GallerySettings.fromMap(custom.toMap()))
     }
