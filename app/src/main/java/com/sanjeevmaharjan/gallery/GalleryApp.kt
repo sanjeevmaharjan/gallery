@@ -558,8 +558,8 @@ fun GalleryApp(
  * gesture/navigation bar. Backgrounds may extend under the bars; content
  * must not. Apply AFTER background, BEFORE content padding.
  */
-fun Modifier.topBarInsets(): Modifier = this.topBarInsets()
-fun Modifier.bottomBarInsets(): Modifier = this.bottomBarInsets()
+fun Modifier.topBarInsets(): Modifier = this.statusBarsPadding()
+fun Modifier.bottomBarInsets(): Modifier = this.navigationBarsPadding()
 fun Modifier.screenInsets(): Modifier = this.safeDrawingPadding()
 
 /**
