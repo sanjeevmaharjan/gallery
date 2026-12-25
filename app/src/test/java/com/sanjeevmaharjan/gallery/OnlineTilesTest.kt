@@ -125,7 +125,7 @@ class OnlineTilesTest {
         assertEquals(256f, top, 0.01f)
         // Regression: at street zoom the tile containing the center
         // must land on screen (mixed pixel spaces put it far away).
-        val centerTile = tileFor(49.28, -123.12, 15)
+        val centerTile = latLonToTile(49.28, -123.12, 15)
         val (left15, top15) = tileTopLeftScreen(
             centerTile, 49.28, -123.12, 15.0, 1080f, 2000f
         )
