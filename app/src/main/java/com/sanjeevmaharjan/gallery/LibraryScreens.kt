@@ -543,6 +543,14 @@ fun SettingsScreen(
                     )
                 }
                 ToggleRow(
+                    title = "Auto-hide viewer controls",
+                    subtitle = "Immersive viewer: title/tools fade out " +
+                        "after a few seconds; tap photo or the eye button",
+                    checked = settings.autoHideViewerChrome
+                ) {
+                    onSettingsChange(settings.copy(autoHideViewerChrome = it))
+                }
+                ToggleRow(
                     title = "Autoplay videos",
                     subtitle = "Start playing when a video opens in the viewer",
                     checked = settings.videoAutoplay

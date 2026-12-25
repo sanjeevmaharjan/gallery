@@ -86,11 +86,17 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -110,6 +116,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import android.widget.VideoView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 /** Simple in-app navigation: tabs -> folder grid -> viewer, plus tools. */
 sealed interface Screen {
@@ -170,6 +179,9 @@ fun GalleryApp(
     }
     var renameTarget by remember { mutableStateOf<MediaItem?>(null) }
     var showSecondaryChooser by remember { mutableStateOf(false) }
+    // Tab pill + search button hide while browsing through pics and come
+    // back on a small reverse scroll (see nextHideOnScroll).
+    var tabChrome by remember { mutableStateOf(HideOnScrollState()) }
 
     fun secondaryScreen(option: SecondaryTabOption): Screen = when (option) {
         SecondaryTabOption.FOLDERS -> Screen.Folders
@@ -362,10 +374,41 @@ fun GalleryApp(
             targetValue = if (entered) 0f else 24f,
             animationSpec = tween(220), label = "screenEntryOffset"
         )
+        // Direction that means "browsing through pics" per screen:
+        // reversed masonry (Photos/Favorites, newest at bottom) browses
+        // older with finger DOWN (+1); normal grids browse with finger
+        // UP (-1). More/Trash/Settings never hide the pill.
+        val hideSign = when (screen) {
+            is Screen.Photos, is Screen.Favorites -> 1f
+            is Screen.Folders, is Screen.FolderGrid, is Screen.Vault -> -1f
+            else -> 0f
+        }
+        LaunchedEffect(screenKey) { tabChrome = HideOnScrollState() }
+        val tabHideThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
+        val tabScrollConnection = remember(
+            hideSign, selection.isEmpty(), showTools, tabHideThresholdPx
+        ) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(
+                    available: Offset,
+                    source: NestedScrollSource
+                ): Offset {
+                    if (hideSign != 0f && selection.isEmpty() && !showTools) {
+                        tabChrome = nextHideOnScroll(
+                            tabChrome, available.y, hideSign,
+                            tabHideThresholdPx
+                        )
+                    }
+                    return Offset.Zero // observe only, never consume
+                }
+            }
+        }
         Box(
-            Modifier.fillMaxSize().graphicsLayer(
-                alpha = entryAlpha, translationY = entryOffset
-            )
+            Modifier.fillMaxSize()
+                .nestedScroll(tabScrollConnection)
+                .graphicsLayer(
+                    alpha = entryAlpha, translationY = entryOffset
+                )
         ) {
         when (val current = screen) {
             is Screen.Photos -> MasonryScreen(
@@ -549,25 +592,47 @@ fun GalleryApp(
             is Screen.More, is Screen.Trash, is Screen.Settings -> "More"
             else -> null
         }
-        if (tab != null && selection.isEmpty()) {
-            FloatingTabs(
-                selected = tab,
-                secondary = settings.secondaryTab,
-                onSelect = { chosen ->
-                    screen = when (chosen) {
-                        "Secondary" -> secondaryScreen(settings.secondaryTab)
-                        "More" -> Screen.More
-                        else -> Screen.Photos
+        // Bottom chrome (tab pill + search button): slides away while
+        // browsing through pics, returns on a small reverse scroll.
+        // Always shown during selection, with the tools panel open, and
+        // on More/Trash/Settings (hideSign = 0 there).
+        val bottomChromeVisible = tab != null && selection.isEmpty() &&
+            (tabChrome.visible || showTools || hideSign == 0f)
+        AnimatedVisibility(
+            visible = bottomChromeVisible,
+            enter = slideInVertically(tween(220)) { it } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+        ) {
+            Box(
+                Modifier.fillMaxWidth().bottomBarInsets()
+                    .padding(bottom = 14.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                if (tab != null) {
+                    FloatingTabs(
+                        selected = tab,
+                        secondary = settings.secondaryTab,
+                        onSelect = { chosen ->
+                            screen = when (chosen) {
+                                "Secondary" ->
+                                    secondaryScreen(settings.secondaryTab)
+                                "More" -> Screen.More
+                                else -> Screen.Photos
+                            }
+                        },
+                        onLongPressSecondary = { showSecondaryChooser = true }
+                    )
+                }
+                if (screen is Screen.Photos || screen is Screen.Favorites) {
+                    Box(
+                        Modifier.align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 72.dp)
+                    ) {
+                        SearchFab(queryActive = query.isNotBlank()) {
+                            showTools = true
+                        }
                     }
-                },
-                onLongPressSecondary = { showSecondaryChooser = true }
-            )
-            if (screen is Screen.Photos || screen is Screen.Favorites) {
-                Box(
-                    Modifier.fillMaxSize().topBarInsets().padding(12.dp),
-                    contentAlignment = Alignment.TopEnd
-                ) {
-                    ActionButton("Search / Sort", iconRes = R.drawable.ic_search) { showTools = true }
                 }
             }
         }
@@ -604,6 +669,7 @@ fun GalleryApp(
                     } else hiddenBucketIds + bucketId
                     store.hiddenBucketIds = hiddenBucketIds
                 },
+                resultCount = visibleItems.size,
                 onSlideshow = {
                     showTools = false
                     if (visibleItems.isNotEmpty()) {
@@ -923,6 +989,7 @@ fun ActionButton(
     color: Color = GalleryColors.TextPrimary,
     iconRes: Int? = null,
     alwaysLabel: Boolean = false,
+    containerColor: Color = GalleryColors.SurfacePressed,
     onClick: () -> Unit
 ) {
     val settings = LocalGallerySettings.current
@@ -938,7 +1005,7 @@ fun ActionButton(
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .graphicsLayer(scaleX = pressScale, scaleY = pressScale)
             .clip(RoundedCornerShape(10.dp))
-            .background(GalleryColors.SurfacePressed)
+            .background(containerColor)
             .semantics { contentDescription = label }
             .clickable(
                 interactionSource = interaction, indication = null,
@@ -976,35 +1043,63 @@ private fun FloatingTabs(
     onSelect: (String) -> Unit,
     onLongPressSecondary: () -> Unit
 ) {
-    Box(
-        Modifier
-            .fillMaxSize()
-            .bottomBarInsets()
-            .padding(bottom = 14.dp),
-        contentAlignment = Alignment.BottomCenter
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .animateContentSize(tween(220))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(Color.Black.copy(alpha = 0.72f))
-                .animateContentSize(tween(220))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            TabPill(
-                label = "Photos", iconRes = R.drawable.ic_image,
-                selected = selected == "Photos"
-            ) { onSelect("Photos") }
-            TabPill(
-                label = secondary.label,
-                iconRes = secondaryIconRes(secondary),
-                selected = selected == "Secondary",
-                onLongClick = onLongPressSecondary
-            ) { onSelect("Secondary") }
-            TabPill(
-                label = "More", iconRes = R.drawable.ic_ellipsis,
-                selected = selected == "More"
-            ) { onSelect("More") }
+        TabPill(
+            label = "Photos", iconRes = R.drawable.ic_image,
+            selected = selected == "Photos"
+        ) { onSelect("Photos") }
+        TabPill(
+            label = secondary.label,
+            iconRes = secondaryIconRes(secondary),
+            selected = selected == "Secondary",
+            onLongClick = onLongPressSecondary
+        ) { onSelect("Secondary") }
+        TabPill(
+            label = "More", iconRes = R.drawable.ic_ellipsis,
+            selected = selected == "More"
+        ) { onSelect("More") }
+    }
+}
+
+/**
+ * One-handed search entry: floating round button in the bottom thumb
+ * zone (bottom-right, above the tab pill, clear of the fast-scroll
+ * track which ends higher). A dot marks an active query. Hides/shows
+ * together with the tab pill on scroll.
+ */
+@Composable
+private fun SearchFab(queryActive: Boolean, onClick: () -> Unit) {
+    val settings = LocalGallerySettings.current
+    Box(
+        modifier = Modifier
+            .size(56.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color.Black.copy(alpha = 0.78f))
+            .semantics { contentDescription = "Search and sort" }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        GalleryIcon(
+            R.drawable.ic_search, contentDescription = null,
+            tint = GalleryColors.Accent,
+            size = (settings.iconSize.dp + 4).dp
+        )
+        if (queryActive) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .size(9.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(GalleryColors.Accent)
+            )
         }
     }
 }
@@ -1599,6 +1694,7 @@ private fun ViewerScreen(
     onVault: (MediaItem) -> Unit
 ) {
     val context = LocalContext.current
+    val settings = LocalGallerySettings.current
     val pagerState = rememberPagerState(initialPage = startIndex) { items.size }
     val current = items[pagerState.currentPage]
     var showInfo by remember { mutableStateOf(false) }
@@ -1609,11 +1705,58 @@ private fun ViewerScreen(
         kotlinx.coroutines.delay(3500)
         showGestureHint = false
     }
+    // Immersive auto-hide: chrome fades out after a few idle seconds
+    // (Settings > Auto-hide viewer controls, on by default). Page
+    // changes and opening info reset the timer; info stays until
+    // dismissed because it was explicitly asked for.
+    LaunchedEffect(
+        chromeVisible, showInfo, pagerState.currentPage,
+        settings.autoHideViewerChrome
+    ) {
+        if (chromeVisible && !showInfo && settings.autoHideViewerChrome) {
+            kotlinx.coroutines.delay(4000)
+            chromeVisible = false
+        }
+    }
+    // System bars follow chrome: hidden (swipe from edge reveals them
+    // transiently) for a pure photo, restored on exit.
+    val activity = context as? Activity
+    DisposableEffect(chromeVisible, activity) {
+        val window = activity?.window
+        if (window != null) {
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (chromeVisible) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (window != null) {
+                WindowInsetsControllerCompat(window, window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
-    // Gesture map (documented in README): swipe left/right = prev/next
-    // (pager), swipe up = info/nerd stats, swipe down = hide info or, if
-    // info is hidden, close back to the grid; long-press = info; tap =
-    // show/hide chrome; double-tap = zoom toggle; pinch/pan when zoomed.
+    // Gesture map (README): swipe L/R prev/next (pager), swipe up info,
+    // swipe down hide info / close, long-press info, tap toggle chrome
+    // (tap dismisses info first), double-tap zoom, pinch/pan zoomed.
+    // The eye button hides everything in one tap; tap photo to restore.
+    fun onTapPreview() {
+        when (viewerTapAction(chromeVisible, showInfo)) {
+            ViewerTapAction.HIDE_INFO -> showInfo = false
+            ViewerTapAction.HIDE_CHROME -> chromeVisible = false
+            ViewerTapAction.SHOW_CHROME -> chromeVisible = true
+        }
+    }
+    fun hideEverything() {
+        showInfo = false
+        showGestureHint = false
+        chromeVisible = false
+    }
     fun onVerticalSwipe(totalDragY: Float, thresholdPx: Float) {
         when (viewerVerticalSwipeAction(totalDragY, showInfo, zoomed, thresholdPx)) {
             ViewerSwipeAction.SHOW_INFO -> showInfo = true
@@ -1623,98 +1766,151 @@ private fun ViewerScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        if (chromeVisible) {
-            TopBar(
-                title = current.name,
-                subtitle = "${pagerState.currentPage + 1} of ${items.size}",
-                onBack = onBack
+    // Photo fills the whole screen; chrome is transparent gradient
+    // overlays, never lines of their own.
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = !zoomed,
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val item = items[page]
+            if (item.isVideo) {
+                VideoPlayer(
+                    item = item,
+                    isCurrent = page == pagerState.currentPage,
+                    chromeVisible = chromeVisible,
+                    onTap = ::onTapPreview,
+                    onLongPress = { showInfo = true },
+                    onVerticalSwipe = ::onVerticalSwipe
+                )
+            } else {
+                ZoomableImage(
+                    item = item,
+                    isCurrent = page == pagerState.currentPage,
+                    onZoomChanged = { zoomed = it },
+                    onTap = ::onTapPreview,
+                    onLongPress = { showInfo = true },
+                    onVerticalSwipe = ::onVerticalSwipe
+                )
+            }
+        }
+
+        if (showInfo) {
+            InfoPanel(
+                item = current,
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = if (chromeVisible) 84.dp else 0.dp)
+            )
+        }
+        if (showGestureHint && chromeVisible && !showInfo) {
+            BasicText(
+                "Tap to hide controls · swipe up for info · swipe down to close",
+                style = GalleryType.Caption.copy(color = Color.White),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 96.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
             )
         }
 
-        Box(Modifier.weight(1f)) {
-            // While zoomed, drags pan the photo; the pager must not steal them.
-            HorizontalPager(
-                state = pagerState,
-                userScrollEnabled = !zoomed,
-                modifier = Modifier.fillMaxSize()
-            ) { page ->
-                val item = items[page]
-                if (item.isVideo) {
-                    VideoPlayer(
-                        item = item,
-                        isCurrent = page == pagerState.currentPage,
-                        onTap = { chromeVisible = !chromeVisible },
-                        onLongPress = { showInfo = true },
-                        onVerticalSwipe = ::onVerticalSwipe
+        // Top overlay: back, name/counter, eye (hide everything).
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = slideInVertically(tween(220)) { -it } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { -it } + fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                        )
                     )
-                } else {
-                    ZoomableImage(
-                        item = item,
-                        isCurrent = page == pagerState.currentPage,
-                        onZoomChanged = { zoomed = it },
-                        onTap = { chromeVisible = !chromeVisible },
-                        onLongPress = { showInfo = true },
-                        onVerticalSwipe = ::onVerticalSwipe
+                    .topBarInsets()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ActionButton(
+                    "Back", iconRes = R.drawable.ic_chevron_left,
+                    containerColor = Color.Black.copy(alpha = 0.35f),
+                    onClick = onBack
+                )
+                Column(Modifier.weight(1f)) {
+                    BasicText(
+                        current.name,
+                        style = GalleryType.Title.copy(color = Color.White),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    BasicText(
+                        "${pagerState.currentPage + 1} of ${items.size}",
+                        style = GalleryType.Caption.copy(
+                            color = Color.White.copy(alpha = 0.8f)
+                        ),
+                        maxLines = 1
                     )
                 }
-            }
-            if (showInfo) {
-                InfoPanel(
-                    item = current,
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                )
-            }
-            if (showGestureHint && !showInfo) {
-                BasicText(
-                    "Swipe left/right · swipe up for info · swipe down to close",
-                    style = GalleryType.Caption.copy(color = Color.White),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 18.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                )
+                // Distraction-free hovering view button: one tap hides
+                // title, tools, hint, info, and the system bars.
+                ActionButton(
+                    "Hide controls", iconRes = R.drawable.ic_eye_off,
+                    containerColor = Color.Black.copy(alpha = 0.35f)
+                ) { hideEverything() }
             }
         }
 
-        // Visible bottom action bar — every action is a labeled button.
-        // Horizontally scrollable so nothing is hidden in a menu.
-        // Tap the photo to hide/show chrome for a clean view.
-        if (chromeVisible) Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(GalleryColors.Surface)
-                .bottomBarInsets()
-                .horizontalScroll(rememberScrollState())
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Bottom overlay: actions on a transparent gradient, scrollable.
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = slideInVertically(tween(220)) { it } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
         ) {
-            ActionButton("Share", iconRes = R.drawable.ic_share) { shareItem(context, current) }
-            ActionButton(
-                "Favorite",
-                color = if (current.key() in favorites) {
-                    GalleryColors.Accent
-                } else GalleryColors.TextPrimary,
-                iconRes = R.drawable.ic_heart
-            ) { onToggleFavorite(current) }
-            ActionButton(
-                if (showInfo) "Hide info" else "Info",
-                iconRes = R.drawable.ic_info
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))
+                        )
+                    )
+                    .bottomBarInsets()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                showInfo = !showInfo
-            }
-            if (!current.isVideo) {
-                ActionButton("Edit", iconRes = R.drawable.ic_pencil) { onEdit(current) }
-            }
-            ActionButton("Rename", iconRes = R.drawable.ic_pencil) { onRename(current) }
-            ActionButton("Move", iconRes = R.drawable.ic_move) { onTransfer(TransferMode.MOVE, current) }
-            ActionButton("Copy", iconRes = R.drawable.ic_copy) { onTransfer(TransferMode.COPY, current) }
-            ActionButton("Vault", iconRes = R.drawable.ic_lock) { onVault(current) }
-            ActionButton("Slideshow", iconRes = R.drawable.ic_slideshow) { onSlideshow() }
-            ActionButton("Delete", color = GalleryColors.Danger, iconRes = R.drawable.ic_trash) {
-                onDelete(current)
+                val overlay = Color.Black.copy(alpha = 0.35f)
+                ActionButton("Share", iconRes = R.drawable.ic_share, containerColor = overlay) { shareItem(context, current) }
+                ActionButton(
+                    "Favorite",
+                    color = if (current.key() in favorites) {
+                        GalleryColors.Accent
+                    } else Color.White,
+                    iconRes = R.drawable.ic_heart,
+                    containerColor = overlay
+                ) { onToggleFavorite(current) }
+                ActionButton(
+                    if (showInfo) "Hide info" else "Info",
+                    color = Color.White,
+                    iconRes = R.drawable.ic_info,
+                    containerColor = overlay
+                ) { showInfo = !showInfo }
+                if (!current.isVideo) {
+                    ActionButton("Edit", color = Color.White, iconRes = R.drawable.ic_pencil, containerColor = overlay) { onEdit(current) }
+                }
+                ActionButton("Rename", color = Color.White, iconRes = R.drawable.ic_pencil, containerColor = overlay) { onRename(current) }
+                ActionButton("Move", color = Color.White, iconRes = R.drawable.ic_move, containerColor = overlay) { onTransfer(TransferMode.MOVE, current) }
+                ActionButton("Copy", color = Color.White, iconRes = R.drawable.ic_copy, containerColor = overlay) { onTransfer(TransferMode.COPY, current) }
+                ActionButton("Vault", color = Color.White, iconRes = R.drawable.ic_lock, containerColor = overlay) { onVault(current) }
+                ActionButton("Slideshow", color = Color.White, iconRes = R.drawable.ic_slideshow, containerColor = overlay) { onSlideshow() }
+                ActionButton("Delete", color = GalleryColors.Danger, iconRes = R.drawable.ic_trash, containerColor = overlay) {
+                    onDelete(current)
+                }
             }
         }
     }
@@ -1917,7 +2113,8 @@ private fun LabeledTextField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null
 ) {
     Box(
         modifier
@@ -1934,7 +2131,11 @@ private fun LabeledTextField(
             textStyle = GalleryType.Body,
             cursorBrush = SolidColor(GalleryColors.Accent),
             singleLine = true,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().then(
+                if (focusRequester != null) {
+                    Modifier.focusRequester(focusRequester)
+                } else Modifier
+            )
         )
     }
 }
@@ -1948,12 +2149,17 @@ private fun ToolsPanel(
     folders: List<MediaFolder>,
     hiddenBucketIds: Set<Long>,
     onToggleHidden: (Long) -> Unit,
+    resultCount: Int = 0,
     onSlideshow: () -> Unit,
     onClose: () -> Unit
 ) {
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
-            .topBarInsets(),
+            .topBarInsets()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClose() },
         contentAlignment = Alignment.BottomCenter
     ) {
         Column(
@@ -1962,6 +2168,10 @@ private fun ToolsPanel(
                 .entrySlide()
                 .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                 .background(GalleryColors.Surface)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { /* consume: taps on sheet don't close it */ }
                 .bottomBarInsets()
                 .imePadding()
                 .padding(16.dp)
@@ -1985,11 +2195,35 @@ private fun ToolsPanel(
                 }
                 ActionButton("Close", iconRes = R.drawable.ic_x, onClick = onClose, alwaysLabel = true)
             }
-            LabeledTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = "Search by name or folder…",
-                modifier = Modifier.fillMaxWidth()
+            // Bottom-anchored for one-handed use: field sits just above
+            // the keyboard (imePadding on the sheet), autofocused.
+            val searchFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                runCatching { searchFocus.requestFocus() }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LabeledTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = "Search by name or folder…",
+                    modifier = Modifier.weight(1f),
+                    focusRequester = searchFocus
+                )
+                if (query.isNotEmpty()) {
+                    ActionButton(
+                        "Clear", iconRes = R.drawable.ic_x,
+                        alwaysLabel = true
+                    ) { onQueryChange("") }
+                }
+            }
+            BasicText(
+                if (query.isBlank()) {
+                    "$resultCount items"
+                } else "$resultCount match(es) for \"$query\"",
+                style = GalleryType.Caption
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -2001,18 +2235,23 @@ private fun ToolsPanel(
                 )
                 BasicText("Sort", style = GalleryType.Button)
             }
-            SortOption.entries.forEach { option ->
-                ActionButton(
-                    label = option.label,
-                    color = if (option == sort) {
-                        GalleryColors.Accent
-                    } else GalleryColors.TextPrimary,
-                    iconRes = if (option == sort) {
-                        R.drawable.ic_check
-                    } else R.drawable.ic_circle,
-                    alwaysLabel = true,
-                    onClick = { onSortChange(option) }
-                )
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SortOption.entries.forEach { option ->
+                    ActionButton(
+                        label = option.label,
+                        color = if (option == sort) {
+                            GalleryColors.Accent
+                        } else GalleryColors.TextPrimary,
+                        iconRes = if (option == sort) {
+                            R.drawable.ic_check
+                        } else R.drawable.ic_circle,
+                        alwaysLabel = true,
+                        onClick = { onSortChange(option) }
+                    )
+                }
             }
             ActionButton("Start slideshow", iconRes = R.drawable.ic_slideshow, onClick = onSlideshow, alwaysLabel = true)
             BasicText(
@@ -2132,6 +2371,7 @@ private fun RenameDialog(
 private fun VideoPlayer(
     item: MediaItem,
     isCurrent: Boolean,
+    chromeVisible: Boolean = true,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     onVerticalSwipe: (totalDragY: Float, thresholdPx: Float) -> Unit
@@ -2196,12 +2436,17 @@ private fun VideoPlayer(
                     )
                 }
         )
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
         Row(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 16.dp)
+                .padding(bottom = 92.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color.Black.copy(alpha = 0.72f))
+                .background(Color.Black.copy(alpha = 0.55f))
                 .padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -2223,6 +2468,7 @@ private fun VideoPlayer(
                 videoView?.let { it.seekTo(it.currentPosition + 10_000) }
             }
         }
+        }
     }
 }
 
@@ -2238,6 +2484,8 @@ private fun SlideshowScreen(
 ) {
     var index by remember { mutableStateOf(0) }
     var playing by remember { mutableStateOf(true) }
+    var chromeVisible by remember { mutableStateOf(true) }
+    val autoHide = LocalGallerySettings.current.autoHideViewerChrome
     if (items.isEmpty()) {
         EmptyMessage("Nothing to show.")
         return
@@ -2249,46 +2497,106 @@ private fun SlideshowScreen(
             index = nextSlideshowIndex(index, items.size)
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        TopBar(
-            title = "Slideshow",
-            subtitle = "${index + 1} of ${items.size} — ${item.name}",
-            onBack = onClose
-        )
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            if (item.isVideo) {
-                MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
-            } else {
-                val bitmap by rememberBitmap(item, maxDimension = 2048)
-                bitmap?.let { bmp ->
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = item.name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+    LaunchedEffect(chromeVisible, autoHide) {
+        if (chromeVisible && autoHide) {
+            kotlinx.coroutines.delay(4000)
+            chromeVisible = false
+        }
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { chromeVisible = !chromeVisible })
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (item.isVideo) {
+            MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
+        } else {
+            val bitmap by rememberBitmap(item, maxDimension = 2048)
+            bitmap?.let { bmp ->
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(GalleryColors.Surface)
-                .bottomBarInsets()
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = slideInVertically(tween(220)) { -it } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { -it } + fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
         ) {
-            ActionButton("Prev", iconRes = R.drawable.ic_skip_back) {
-                index = if (index == 0) items.lastIndex else index - 1
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                        )
+                    )
+                    .topBarInsets()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ActionButton(
+                    "Close", iconRes = R.drawable.ic_chevron_left,
+                    containerColor = Color.Black.copy(alpha = 0.35f),
+                    onClick = onClose
+                )
+                Column(Modifier.weight(1f)) {
+                    BasicText(
+                        "Slideshow",
+                        style = GalleryType.Title.copy(color = Color.White),
+                        maxLines = 1
+                    )
+                    BasicText(
+                        "${index + 1} of ${items.size} — ${item.name}",
+                        style = GalleryType.Caption.copy(
+                            color = Color.White.copy(alpha = 0.8f)
+                        ),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                ActionButton(
+                    "Hide controls", iconRes = R.drawable.ic_eye_off,
+                    containerColor = Color.Black.copy(alpha = 0.35f)
+                ) { chromeVisible = false }
             }
-            ActionButton(
-                if (playing) "Pause" else "Play",
-                iconRes = if (playing) R.drawable.ic_pause else R.drawable.ic_play
-            ) { playing = !playing }
-            ActionButton("Next", iconRes = R.drawable.ic_skip_forward) {
-                index = nextSlideshowIndex(index, items.size)
+        }
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = slideInVertically(tween(220)) { it } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))
+                        )
+                    )
+                    .bottomBarInsets()
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                val overlay = Color.Black.copy(alpha = 0.35f)
+                ActionButton("Prev", color = Color.White, iconRes = R.drawable.ic_skip_back, containerColor = overlay) {
+                    index = if (index == 0) items.lastIndex else index - 1
+                }
+                ActionButton(
+                    if (playing) "Pause" else "Play",
+                    color = Color.White,
+                    iconRes = if (playing) R.drawable.ic_pause else R.drawable.ic_play,
+                    containerColor = overlay
+                ) { playing = !playing }
+                ActionButton("Next", color = Color.White, iconRes = R.drawable.ic_skip_forward, containerColor = overlay) {
+                    index = nextSlideshowIndex(index, items.size)
+                }
             }
-            ActionButton("Close", iconRes = R.drawable.ic_x, onClick = onClose, alwaysLabel = true)
         }
     }
 }

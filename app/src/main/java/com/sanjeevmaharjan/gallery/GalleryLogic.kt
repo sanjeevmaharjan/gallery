@@ -216,3 +216,55 @@ fun viewerVerticalSwipeAction(
         if (infoVisible) ViewerSwipeAction.HIDE_INFO else ViewerSwipeAction.CLOSE
     else -> ViewerSwipeAction.NONE
 }
+
+// ---------------------------------------------------------------------------
+// Hide-on-scroll tab bar + immersive viewer chrome (pure, testable)
+//
+// Scroll deltas are finger movement in px (nested-scroll convention):
+// deltaY < 0 = finger moves up, deltaY > 0 = finger moves down.
+// [hideSign] says which finger direction means "browsing through pics":
+//   normal grids (folder grid, folders): finger up (-1) browses forward
+//   reversed masonry (newest at bottom): finger down (+1) browses to older
+// Browsing past [thresholdPx] accumulated hides the bar; reversing past the
+// same small threshold brings it back — no need to scroll to an end.
+// Direction changes reset the accumulator so jitter never toggles it.
+// ---------------------------------------------------------------------------
+
+data class HideOnScrollState(
+    val visible: Boolean = true,
+    val accumulatedPx: Float = 0f
+)
+
+fun nextHideOnScroll(
+    state: HideOnScrollState,
+    deltaYPx: Float,
+    hideSign: Float,
+    thresholdPx: Float
+): HideOnScrollState {
+    if (hideSign == 0f || deltaYPx == 0f || thresholdPx <= 0f) return state
+    val browsing = deltaYPx * hideSign // >0 browsing, <0 reversing
+    val accumulated = when {
+        browsing > 0f && state.accumulatedPx >= 0f ->
+            state.accumulatedPx + browsing
+        browsing < 0f && state.accumulatedPx <= 0f ->
+            state.accumulatedPx + browsing
+        else -> browsing // direction changed: start over
+    }
+    return when {
+        state.visible && accumulated >= thresholdPx ->
+            HideOnScrollState(visible = false, accumulatedPx = 0f)
+        !state.visible && accumulated <= -thresholdPx ->
+            HideOnScrollState(visible = true, accumulatedPx = 0f)
+        else -> state.copy(accumulatedPx = accumulated)
+    }
+}
+
+/** What a tap on the viewer preview does, given current chrome/info. */
+enum class ViewerTapAction { HIDE_INFO, SHOW_CHROME, HIDE_CHROME }
+
+fun viewerTapAction(chromeVisible: Boolean, infoVisible: Boolean): ViewerTapAction =
+    when {
+        infoVisible -> ViewerTapAction.HIDE_INFO
+        chromeVisible -> ViewerTapAction.HIDE_CHROME
+        else -> ViewerTapAction.SHOW_CHROME
+    }
