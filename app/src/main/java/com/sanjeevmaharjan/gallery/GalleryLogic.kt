@@ -93,3 +93,126 @@ fun centerCropRect(
         intArrayOf(0, (srcHeight - h) / 2, srcWidth, h)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Fast-scroll bar math + bubble labels
+//
+// Visual fraction convention: 0f = thumb at the TOP of the track (start of
+// what you read top-to-bottom), 1f = thumb at the BOTTOM (end). This is
+// independent of feed order; [reverseLayout] translates between the two.
+//
+// Masonry is reverseLayout with the feed reversed vs. reading order (e.g.
+// newest-first feed reads oldest-at-top -> newest-at-bottom). In a reversed
+// lazy grid, firstVisibleItemIndex is the smallest feed index on screen,
+// which sits at the BOTTOM edge; the visually topmost item is
+// firstVisible + visibleCount - 1. At rest on the newest photos,
+// firstVisible = 0 and the thumb must be at the bottom (fraction 1). After
+// scrolling up to the oldest photos, firstVisible is maximal and the thumb
+// must be at the top (fraction 0). Dragging the thumb up therefore seeks
+// towards larger feed indices = older photos. In a normal (non-reversed)
+// grid the mapping is the straightforward one.
+// ---------------------------------------------------------------------------
+
+/** Largest meaningful firstVisibleItemIndex given how many items fit. */
+private fun maxFirstVisibleIndex(totalCount: Int, visibleCount: Int): Int =
+    (totalCount - visibleCount.coerceAtLeast(1)).coerceAtLeast(0)
+
+/** Visual thumb fraction (0 top .. 1 bottom) for a scroll position. */
+fun visualScrollFraction(
+    firstVisibleIndex: Int,
+    visibleCount: Int,
+    totalCount: Int,
+    reverseLayout: Boolean
+): Float {
+    val maxFirst = maxFirstVisibleIndex(totalCount, visibleCount)
+    if (maxFirst <= 0) return if (reverseLayout) 1f else 0f
+    val progress = (firstVisibleIndex.coerceIn(0, maxFirst)).toFloat() / maxFirst
+    return if (reverseLayout) 1f - progress else progress
+}
+
+/** Feed index to scrollToItem() for a dragged thumb [fraction]. */
+fun firstVisibleIndexForFraction(
+    fraction: Float,
+    visibleCount: Int,
+    totalCount: Int,
+    reverseLayout: Boolean
+): Int {
+    val maxFirst = maxFirstVisibleIndex(totalCount, visibleCount)
+    val f = fraction.coerceIn(0f, 1f)
+    val progress = if (reverseLayout) 1f - f else f
+    return (progress * maxFirst).toInt().coerceIn(0, maxFirst)
+}
+
+/**
+ * Feed index of the item at the visually TOP edge of the viewport — the one
+ * the bubble label describes, so the label matches what the eye lands on.
+ */
+fun topVisibleIndex(
+    firstVisibleIndex: Int,
+    visibleCount: Int,
+    totalCount: Int,
+    reverseLayout: Boolean
+): Int {
+    if (totalCount <= 0) return 0
+    val index = if (reverseLayout) {
+        firstVisibleIndex + visibleCount.coerceAtLeast(1) - 1
+    } else {
+        firstVisibleIndex
+    }
+    return index.coerceIn(0, totalCount - 1)
+}
+
+/** Bubble label for the item at the top edge, meaningful for the sort. */
+fun scrollBubbleLabel(item: MediaItem, sort: SortOption): String = when (sort) {
+    SortOption.DATE_NEWEST_AT_BOTTOM, SortOption.DATE_OLDEST_AT_BOTTOM ->
+        java.text.SimpleDateFormat("MMM yyyy", java.util.Locale.US)
+            .format(java.util.Date(item.dateTakenMillis))
+    SortOption.NAME_A_TO_Z -> nameBubbleLabel(item.name)
+    SortOption.SIZE_LARGEST_AT_BOTTOM -> sizeBucketLabel(item.sizeBytes)
+}
+
+/** First letter for alphabet scroll; "#" for names not starting A-Z. */
+fun nameBubbleLabel(name: String): String {
+    val first = name.trim().firstOrNull() ?: return "#"
+    return if (first.isLetter()) first.uppercaseChar().toString() else "#"
+}
+
+/** Coarse size range for size scroll, e.g. "10–25 MB". */
+fun sizeBucketLabel(bytes: Long): String {
+    val mb = bytes / 1_000_000.0
+    return when {
+        mb < 1 -> "<1 MB"
+        mb < 5 -> "1–5 MB"
+        mb < 10 -> "5–10 MB"
+        mb < 25 -> "10–25 MB"
+        mb < 50 -> "25–50 MB"
+        mb < 100 -> "50–100 MB"
+        mb < 500 -> "100–500 MB"
+        mb < 1000 -> "500 MB–1 GB"
+        else -> ">1 GB"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Viewer vertical-swipe gesture map (only when not zoomed):
+//   swipe up                 -> show info / nerd stats
+//   swipe down, info showing -> hide info
+//   swipe down, info hidden  -> close viewer back to the grid
+// Horizontal swipes belong to the pager; pinch/pan belong to zoom.
+// ---------------------------------------------------------------------------
+
+enum class ViewerSwipeAction { SHOW_INFO, HIDE_INFO, CLOSE, NONE }
+
+/** [totalDragY] is accumulated drag in px: negative = finger moved up. */
+fun viewerVerticalSwipeAction(
+    totalDragY: Float,
+    infoVisible: Boolean,
+    zoomed: Boolean,
+    thresholdPx: Float
+): ViewerSwipeAction = when {
+    zoomed -> ViewerSwipeAction.NONE
+    totalDragY <= -thresholdPx -> ViewerSwipeAction.SHOW_INFO
+    totalDragY >= thresholdPx ->
+        if (infoVisible) ViewerSwipeAction.HIDE_INFO else ViewerSwipeAction.CLOSE
+    else -> ViewerSwipeAction.NONE
+}

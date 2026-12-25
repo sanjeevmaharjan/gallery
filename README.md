@@ -28,10 +28,24 @@ Masonry first, folders a floating tab away. Fast. Offline. Yours.
 - Permission flow (Android 13+ granular media permissions, limited-access
   "selected photos" on Android 14+, legacy fallback)
 - Masonry home screen (all photos/videos, ascending date, newest at bottom,
-  scroll up for older), floating Photos/Folders/Favorites/Vault tab pill
+  scroll up for older), floating Photos/Folders/Favorites/Vault tab pill.
+  Scroll position is kept per tab (and per folder, and when returning from
+  the viewer) instead of resetting when you switch away and back.
+- Fast-scroll bar on the right edge of the grids: invisible when idle,
+  fades in while scrolling, drag the thumb (or tap the track) to jump.
+  The bubble label follows the sort — month/year when sorted by date,
+  first letter when sorted by name, size range when sorted by size. In
+  the default date sort the thumb sits at the bottom for the newest
+  photos; drag it up to go back in time.
 - Folder grid with cover thumbnails and item counts; photo/video grid per folder
-- Full-screen viewer: swipe, pinch to zoom and pan, video playback with
-  labeled Play/Pause and ±10s controls
+- Full-screen viewer: swipe left/right for prev/next (also on video
+  pages), pinch to zoom and pan while zoomed, double-tap to toggle zoom,
+  video playback with labeled Play/Pause and ±10s controls. Distraction-
+  free gestures, nothing permanent on screen: swipe up or long-press for
+  file info / nerd stats (EXIF, dimensions, exact size, path, ids),
+  swipe down to hide info or — if info is hidden — close back to the
+  grid, tap to hide/show the top and bottom bars. A one-line gesture
+  hint shows briefly when the viewer opens.
 - Visible labeled action bar (scrollable, nothing in a hidden menu):
   Share, Favorite, Info (incl. EXIF camera/ISO/aperture/exposure/focal
   length/date; GPS only if Android exposes it), Edit, Rename, Move, Copy,
@@ -57,7 +71,9 @@ Masonry first, folders a floating tab away. Fast. Offline. Yours.
 - Slideshow: 3s auto-advance, Pause/Play, Prev/Next
 - Adaptive launcher icon (vector masonry tiles)
 - Unit tests for folder grouping, sorting, search, selection, favorites,
-  hidden folders, rename validation, slideshow, and crop math
+  hidden folders, rename validation, slideshow, crop math, fast-scroll
+  thumb mapping (incl. the reversed masonry), bubble labels, and the
+  viewer swipe map
 
 ## Building
 

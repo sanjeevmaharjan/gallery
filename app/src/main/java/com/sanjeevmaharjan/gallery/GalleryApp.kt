@@ -21,23 +21,32 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.pager.HorizontalPager
@@ -53,9 +62,11 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -65,11 +76,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -121,6 +134,25 @@ fun GalleryApp(
         mutableStateOf<Pair<TransferMode, List<MediaItem>>?>(null)
     }
     var renameTarget by remember { mutableStateOf<MediaItem?>(null) }
+
+    // Scroll positions live HERE, above the tab switch, so switching tabs
+    // (or opening the viewer and coming back) does not dispose them and
+    // reset scroll to the start. rememberSaveable also survives rotation /
+    // process recreation via the states' Savers.
+    val photosGridState = rememberSaveable(saver = LazyStaggeredGridState.Saver) {
+        LazyStaggeredGridState()
+    }
+    val favoritesGridState = rememberSaveable(saver = LazyStaggeredGridState.Saver) {
+        LazyStaggeredGridState()
+    }
+    val foldersGridState = rememberSaveable(saver = LazyGridState.Saver) {
+        LazyGridState()
+    }
+    val vaultGridState = rememberSaveable(saver = LazyGridState.Saver) {
+        LazyGridState()
+    }
+    // One scroll state per folder grid, kept for the session.
+    val folderGridStates = remember { mutableMapOf<Long, LazyGridState>() }
 
     val allItemsRaw = remember(folders) { folders.flatMap { it.items } }
     val visibleItems = remember(allItemsRaw, hiddenBucketIds, query, sort) {
@@ -253,6 +285,8 @@ fun GalleryApp(
             is Screen.Photos -> MasonryScreen(
                 items = visibleItems,
                 loading = loading,
+                gridState = photosGridState,
+                sort = sort,
                 selected = selection,
                 emptyText = if (query.isNotBlank()) {
                     "No matches for \"$query\"."
@@ -266,6 +300,8 @@ fun GalleryApp(
             is Screen.Favorites -> MasonryScreen(
                 items = favoriteItems,
                 loading = loading,
+                gridState = favoritesGridState,
+                sort = sort,
                 selected = selection,
                 emptyText = "No favorites yet. Open a photo and tap Favorite.",
                 onToggleSelect = { selection = toggleSelection(selection, it.key()) },
@@ -277,18 +313,23 @@ fun GalleryApp(
             is Screen.Folders -> FolderListScreen(
                 folders = shownFolders,
                 loading = loading,
+                gridState = foldersGridState,
                 onOpen = { screen = Screen.FolderGrid(it) }
             )
 
             is Screen.Vault -> VaultScreen(
                 store = store,
                 vault = vault,
+                gridState = vaultGridState,
                 onNotice = ::showNotice,
                 onReload = onReload
             )
 
             is Screen.FolderGrid -> PhotoGridScreen(
                 folder = current.folder,
+                gridState = folderGridStates.getOrPut(current.folder.bucketId) {
+                    LazyGridState()
+                },
                 selected = selection,
                 onBack = { screen = Screen.Folders },
                 onToggleSelect = { selection = toggleSelection(selection, it.key()) },
@@ -628,6 +669,116 @@ private fun SelectionBadge() {
     }
 }
 
+
+/**
+ * Fast-scroll thumb on the right edge. Distraction-free: invisible when
+ * idle, fades in while the grid scrolls (briefly on entry so it can be
+ * discovered), thickens while dragged, and shows a bubble label whose
+ * meaning follows the current sort (month/year, first letter, size range).
+ * The invisible hit strip stays active so grabbing the edge always works.
+ * [fraction] is visual: 0 = top of track, 1 = bottom (see GalleryLogic).
+ */
+@Composable
+private fun FastScrollBar(
+    fraction: Float,
+    label: String,
+    scrolling: Boolean,
+    onSeek: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var dragging by remember { mutableStateOf(false) }
+    var entryHint by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(1500)
+        entryHint = false
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (dragging || scrolling || entryHint) 1f else 0f,
+        label = "fastScrollAlpha"
+    )
+    val density = LocalDensity.current
+    BoxWithConstraints(
+        modifier = modifier
+            .width(32.dp)
+            .fillMaxHeight()
+            .padding(top = 84.dp, bottom = 96.dp)
+    ) {
+        val trackHeight = maxHeight
+        val thumbHeight = 56.dp
+        val travel = (trackHeight - thumbHeight).coerceAtLeast(0.dp)
+        val thumbY = travel * fraction.coerceIn(0f, 1f)
+        val trackPx = with(density) { trackHeight.toPx() }
+        val thumbPx = with(density) { thumbHeight.toPx() }
+        fun fractionForY(y: Float): Float =
+            if (trackPx <= thumbPx) 0f
+            else ((y - thumbPx / 2f) / (trackPx - thumbPx)).coerceIn(0f, 1f)
+
+        // Track (visual only, slim).
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 3.dp)
+                .width(4.dp)
+                .fillMaxHeight()
+                .graphicsLayer(alpha = alpha * 0.35f)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.White)
+        )
+        // Thumb.
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .offset(y = thumbY)
+                .padding(end = 2.dp)
+                .width(if (dragging) 9.dp else 6.dp)
+                .height(thumbHeight)
+                .graphicsLayer(alpha = alpha)
+                .clip(RoundedCornerShape(999.dp))
+                .background(GalleryColors.Accent)
+        )
+        // Bubble label while dragging or scrolling.
+        if ((dragging || scrolling) && label.isNotEmpty()) {
+            val bubbleY = (thumbY + thumbHeight / 2 - 20.dp)
+                .coerceIn(0.dp, (trackHeight - 40.dp).coerceAtLeast(0.dp))
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = (-40).dp, y = bubbleY)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                BasicText(
+                    label,
+                    style = GalleryType.Button.copy(color = GalleryColors.Accent)
+                )
+            }
+        }
+        // Hit strip: tap to jump, drag to scrub.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onSeek(fractionForY(it.y)) })
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            dragging = true
+                            onSeek(fractionForY(offset.y))
+                        },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            onSeek(fractionForY(change.position.y))
+                        }
+                    )
+                }
+        )
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Photos screen: masonry of everything, oldest at top, newest at bottom.
 // ---------------------------------------------------------------------------
@@ -637,6 +788,8 @@ private fun SelectionBadge() {
 private fun MasonryScreen(
     items: List<MediaItem>,
     loading: Boolean,
+    gridState: LazyStaggeredGridState,
+    sort: SortOption,
     selected: Set<String>,
     emptyText: String,
     onToggleSelect: (MediaItem) -> Unit,
@@ -653,6 +806,7 @@ private fun MasonryScreen(
             // goes back in time. New photos extend the list downwards.
             LazyVerticalStaggeredGrid(
                 columns = StaggeredGridCells.Adaptive(120.dp),
+                state = gridState,
                 modifier = Modifier.fillMaxSize(),
                 reverseLayout = true,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 84.dp),
@@ -692,6 +846,36 @@ private fun MasonryScreen(
                     }
                 }
             }
+            // Fast scroll: thumb bottom = end of reading order (newest in
+            // the default sort), top = start (oldest). Bubble label follows
+            // the sort. See visualScrollFraction in GalleryLogic.
+            val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
+            if (items.size > visibleCount && visibleCount > 0) {
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                var seekJob by remember { mutableStateOf<Job?>(null) }
+                val topIndex = topVisibleIndex(
+                    gridState.firstVisibleItemIndex, visibleCount,
+                    items.size, reverseLayout = true
+                )
+                FastScrollBar(
+                    fraction = visualScrollFraction(
+                        gridState.firstVisibleItemIndex, visibleCount,
+                        items.size, reverseLayout = true
+                    ),
+                    label = items.getOrNull(topIndex)
+                        ?.let { scrollBubbleLabel(it, sort) } ?: "",
+                    scrolling = gridState.isScrollInProgress,
+                    onSeek = { fraction ->
+                        val target = firstVisibleIndexForFraction(
+                            fraction, visibleCount, items.size,
+                            reverseLayout = true
+                        )
+                        seekJob?.cancel()
+                        seekJob = scope.launch { gridState.scrollToItem(target) }
+                    },
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                )
+            }
         }
     }
 }
@@ -704,6 +888,7 @@ private fun MasonryScreen(
 private fun FolderListScreen(
     folders: List<MediaFolder>,
     loading: Boolean,
+    gridState: LazyGridState,
     onOpen: (MediaFolder) -> Unit
 ) {
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -712,6 +897,7 @@ private fun FolderListScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
+                state = gridState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 84.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -743,6 +929,29 @@ private fun FolderListScreen(
                     }
                 }
             }
+            val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
+            if (folders.size > visibleCount && visibleCount > 0) {
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                var seekJob by remember { mutableStateOf<Job?>(null) }
+                FastScrollBar(
+                    fraction = visualScrollFraction(
+                        gridState.firstVisibleItemIndex, visibleCount,
+                        folders.size, reverseLayout = false
+                    ),
+                    label = folders.getOrNull(gridState.firstVisibleItemIndex)
+                        ?.let { nameBubbleLabel(it.name) } ?: "",
+                    scrolling = gridState.isScrollInProgress,
+                    onSeek = { fraction ->
+                        val target = firstVisibleIndexForFraction(
+                            fraction, visibleCount, folders.size,
+                            reverseLayout = false
+                        )
+                        seekJob?.cancel()
+                        seekJob = scope.launch { gridState.scrollToItem(target) }
+                    },
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                )
+            }
         }
     }
 }
@@ -755,6 +964,7 @@ private fun FolderListScreen(
 @OptIn(ExperimentalFoundationApi::class)
 private fun PhotoGridScreen(
     folder: MediaFolder,
+    gridState: LazyGridState,
     selected: Set<String>,
     onBack: () -> Unit,
     onToggleSelect: (MediaItem) -> Unit,
@@ -762,8 +972,10 @@ private fun PhotoGridScreen(
 ) {
     Column(Modifier.fillMaxSize()) {
         TopBar(title = folder.name, subtitle = "${folder.count} items", onBack = onBack)
+        Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
+            state = gridState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(2.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -800,6 +1012,32 @@ private fun PhotoGridScreen(
                 }
             }
         }
+        val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
+        if (folder.items.size > visibleCount && visibleCount > 0) {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            var seekJob by remember { mutableStateOf<Job?>(null) }
+            FastScrollBar(
+                fraction = visualScrollFraction(
+                    gridState.firstVisibleItemIndex, visibleCount,
+                    folder.items.size, reverseLayout = false
+                ),
+                label = folder.items.getOrNull(gridState.firstVisibleItemIndex)
+                    ?.let {
+                        scrollBubbleLabel(it, SortOption.DATE_NEWEST_AT_BOTTOM)
+                    } ?: "",
+                scrolling = gridState.isScrollInProgress,
+                onSeek = { fraction ->
+                    val target = firstVisibleIndexForFraction(
+                        fraction, visibleCount, folder.items.size,
+                        reverseLayout = false
+                    )
+                    seekJob?.cancel()
+                    seekJob = scope.launch { gridState.scrollToItem(target) }
+                },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
+        }
+        }
     }
 }
 
@@ -826,13 +1064,34 @@ private fun ViewerScreen(
     val current = items[pagerState.currentPage]
     var showInfo by remember { mutableStateOf(false) }
     var zoomed by remember { mutableStateOf(false) }
+    var chromeVisible by remember { mutableStateOf(true) }
+    var showGestureHint by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(3500)
+        showGestureHint = false
+    }
+
+    // Gesture map (documented in README): swipe left/right = prev/next
+    // (pager), swipe up = info/nerd stats, swipe down = hide info or, if
+    // info is hidden, close back to the grid; long-press = info; tap =
+    // show/hide chrome; double-tap = zoom toggle; pinch/pan when zoomed.
+    fun onVerticalSwipe(totalDragY: Float, thresholdPx: Float) {
+        when (viewerVerticalSwipeAction(totalDragY, showInfo, zoomed, thresholdPx)) {
+            ViewerSwipeAction.SHOW_INFO -> showInfo = true
+            ViewerSwipeAction.HIDE_INFO -> showInfo = false
+            ViewerSwipeAction.CLOSE -> onBack()
+            ViewerSwipeAction.NONE -> Unit
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
-        TopBar(
-            title = current.name,
-            subtitle = "${pagerState.currentPage + 1} of ${items.size}",
-            onBack = onBack
-        )
+        if (chromeVisible) {
+            TopBar(
+                title = current.name,
+                subtitle = "${pagerState.currentPage + 1} of ${items.size}",
+                onBack = onBack
+            )
+        }
 
         Box(Modifier.weight(1f)) {
             // While zoomed, drags pan the photo; the pager must not steal them.
@@ -845,13 +1104,19 @@ private fun ViewerScreen(
                 if (item.isVideo) {
                     VideoPlayer(
                         item = item,
-                        isCurrent = page == pagerState.currentPage
+                        isCurrent = page == pagerState.currentPage,
+                        onTap = { chromeVisible = !chromeVisible },
+                        onLongPress = { showInfo = true },
+                        onVerticalSwipe = ::onVerticalSwipe
                     )
                 } else {
                     ZoomableImage(
                         item = item,
                         isCurrent = page == pagerState.currentPage,
-                        onZoomChanged = { zoomed = it }
+                        onZoomChanged = { zoomed = it },
+                        onTap = { chromeVisible = !chromeVisible },
+                        onLongPress = { showInfo = true },
+                        onVerticalSwipe = ::onVerticalSwipe
                     )
                 }
             }
@@ -861,11 +1126,24 @@ private fun ViewerScreen(
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }
+            if (showGestureHint && !showInfo) {
+                BasicText(
+                    "‹ swipe ›  ·  swipe up for info  ·  swipe down to close",
+                    style = GalleryType.Caption.copy(color = Color.White),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 18.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
         }
 
         // Visible bottom action bar — every action is a labeled button.
         // Horizontally scrollable so nothing is hidden in a menu.
-        Row(
+        // Tap the photo to hide/show chrome for a clean view.
+        if (chromeVisible) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(GalleryColors.Surface)
@@ -924,20 +1202,52 @@ private fun InfoPanel(item: MediaItem, modifier: Modifier = Modifier) {
             BasicText("Duration: ${formatDuration(item.durationMillis)}", style = GalleryType.Caption)
         }
         if (item.width > 0 && item.height > 0) {
-            BasicText("Dimensions: ${item.width} × ${item.height}", style = GalleryType.Caption)
+            val megapixels = item.width.toLong() * item.height / 1_000_000.0
+            BasicText(
+                "Dimensions: ${item.width} × ${item.height} " +
+                    "(${"%.1f".format(megapixels)} MP, " +
+                    "aspect ${"%.2f".format(item.aspectRatio)})",
+                style = GalleryType.Caption
+            )
         }
+        BasicText(
+            "Path: ${(item.relativePath ?: "").trimEnd('/')}/${item.name}",
+            style = GalleryType.Caption
+        )
+        BasicText(
+            "Exact size: ${item.sizeBytes} bytes · MediaStore id ${item.id} " +
+                "· bucket ${item.bucketId}",
+            style = GalleryType.Caption
+        )
         exifLines.forEach { line ->
             BasicText(line, style = GalleryType.Caption)
         }
+        BasicText(
+            "Gestures: swipe ‹ › prev/next · swipe up info · swipe down " +
+                "hide/close · long-press info · tap chrome · double-tap zoom",
+            style = GalleryType.Caption.copy(color = GalleryColors.Accent)
+        )
     }
 }
 
-/** Full-size image with basic pinch-zoom and pan; double-tap resets. */
+/**
+ * Full-size image: pinch-zoom, pan while zoomed, double-tap zoom toggle.
+ *
+ * Swipe fix: the old detectTransformGestures consumed every single-finger
+ * drag, starving the HorizontalPager — left/right swipes barely worked.
+ * transformable(canPan = { scale > 1 }) only claims single-finger drags
+ * while zoomed; at 1x, horizontal drags go to the pager (prev/next) and
+ * vertical drags go to the info/close detector below.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ZoomableImage(
     item: MediaItem,
     isCurrent: Boolean,
-    onZoomChanged: (Boolean) -> Unit
+    onZoomChanged: (Boolean) -> Unit,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+    onVerticalSwipe: (totalDragY: Float, thresholdPx: Float) -> Unit
 ) {
     val bitmap by rememberBitmap(item.uri, maxDimension = 2048)
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
@@ -949,15 +1259,45 @@ private fun ZoomableImage(
         if (isCurrent) onZoomChanged(scale > 1f)
     }
 
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        scale = (scale * zoomChange).coerceIn(1f, 6f)
+        offset = if (scale > 1f) offset + panChange else Offset.Zero
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .transformable(state = transformState, canPan = { scale > 1f })
             .pointerInput(item.id) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    scale = (scale * zoom).coerceIn(1f, 6f)
-                    offset = if (scale > 1f) offset + pan else Offset.Zero
-                }
-            },
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onLongPress = { onLongPress() },
+                    onDoubleTap = {
+                        if (scale > 1f) {
+                            scale = 1f; offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            }
+            .then(
+                if (scale <= 1f) {
+                    Modifier.pointerInput(item.id) {
+                        var totalDragY = 0f
+                        val thresholdPx = 72.dp.toPx()
+                        detectVerticalDragGestures(
+                            onDragStart = { totalDragY = 0f },
+                            onDragEnd = { onVerticalSwipe(totalDragY, thresholdPx) },
+                            onDragCancel = { totalDragY = 0f },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                totalDragY += dragAmount
+                            }
+                        )
+                    }
+                } else Modifier
+            ),
         contentAlignment = Alignment.Center
     ) {
         val bmp = bitmap
@@ -1205,7 +1545,13 @@ private fun RenameDialog(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun VideoPlayer(item: MediaItem, isCurrent: Boolean) {
+private fun VideoPlayer(
+    item: MediaItem,
+    isCurrent: Boolean,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+    onVerticalSwipe: (totalDragY: Float, thresholdPx: Float) -> Unit
+) {
     var playing by remember(item.uri) { mutableStateOf(false) }
     var videoView by remember { mutableStateOf<VideoView?>(null) }
 
@@ -1230,6 +1576,33 @@ private fun VideoPlayer(item: MediaItem, isCurrent: Boolean) {
                 }
             },
             modifier = Modifier.fillMaxSize()
+        )
+        // Transparent gesture layer over the VideoView surface: without it
+        // the AndroidView swallows touches and pager swipe prev/next (and
+        // vertical info/close swipes) do not work on video pages. The
+        // labeled controls row below sits on top of this layer.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(item.uri) {
+                    detectTapGestures(
+                        onTap = { onTap() },
+                        onLongPress = { onLongPress() }
+                    )
+                }
+                .pointerInput(item.uri) {
+                    var totalDragY = 0f
+                    val thresholdPx = 72.dp.toPx()
+                    detectVerticalDragGestures(
+                        onDragStart = { totalDragY = 0f },
+                        onDragEnd = { onVerticalSwipe(totalDragY, thresholdPx) },
+                        onDragCancel = { totalDragY = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDragY += dragAmount
+                        }
+                    )
+                }
         )
         Row(
             modifier = Modifier
@@ -1454,6 +1827,7 @@ private fun transformBitmap(
 private fun VaultScreen(
     store: GalleryStore,
     vault: Vault,
+    gridState: LazyGridState,
     onNotice: (String) -> Unit,
     onReload: () -> Unit
 ) {
@@ -1524,6 +1898,7 @@ private fun VaultScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
+                state = gridState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = 2.dp, end = 2.dp, top = 2.dp, bottom = 84.dp
@@ -1551,6 +1926,29 @@ private fun VaultScreen(
                     }
                 }
             }
+        }
+        val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
+        if (entries.size > visibleCount && visibleCount > 0) {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            var seekJob by remember { mutableStateOf<Job?>(null) }
+            FastScrollBar(
+                fraction = visualScrollFraction(
+                    gridState.firstVisibleItemIndex, visibleCount,
+                    entries.size, reverseLayout = false
+                ),
+                label = entries.getOrNull(gridState.firstVisibleItemIndex)
+                    ?.let { nameBubbleLabel(it.name) } ?: "",
+                scrolling = gridState.isScrollInProgress,
+                onSeek = { fraction ->
+                    val target = firstVisibleIndexForFraction(
+                        fraction, visibleCount, entries.size,
+                        reverseLayout = false
+                    )
+                    seekJob?.cancel()
+                    seekJob = scope.launch { gridState.scrollToItem(target) }
+                },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
         }
         Box(
             Modifier.fillMaxSize().padding(12.dp),
