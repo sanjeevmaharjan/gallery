@@ -118,15 +118,15 @@ object MediaRepository {
             val args = Bundle().apply {
                 putInt(
                     MediaStore.QUERY_ARG_MATCH_TRASHED,
-                    MediaStore.QUERY_MATCH_ONLY
+                    android.content.ContentResolver.QUERY_MATCH_ONLY
                 )
                 putStringArray(
-                    MediaStore.QUERY_ARG_SORT_COLUMNS,
+                    android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
                     arrayOf(MediaStore.MediaColumns.DATE_TAKEN)
                 )
                 putInt(
-                    MediaStore.QUERY_ARG_SORT_DIRECTION,
-                    MediaStore.QUERY_SORT_DIRECTION_DESCENDING
+                    android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION,
+                    android.content.ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
                 )
             }
             runCatching {
