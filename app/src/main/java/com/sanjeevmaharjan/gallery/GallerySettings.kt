@@ -92,7 +92,8 @@ data class GallerySettings(
             KEY_ICON_SIZE, KEY_SHOW_LABELS, KEY_GRID_DENSITY, KEY_DEFAULT_SORT,
             KEY_SLIDESHOW_SECONDS, KEY_CONFIRM_DELETE, KEY_VIDEO_AUTOPLAY,
             KEY_VIDEO_BADGES, KEY_CACHE_MB, KEY_SECONDARY_TAB,
-            KEY_AUTO_HIDE_CHROME
+            KEY_AUTO_HIDE_CHROME, KEY_ONLINE_MAP_TILES,
+            KEY_ONLINE_MAP_CONSENT_ASKED
         )
 
         /** Allowed discrete choices, shared by UI and validation. */

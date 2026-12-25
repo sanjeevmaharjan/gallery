@@ -110,8 +110,12 @@ class OnlineTilesTest {
     @Test
     fun `tile display size scales with fractional zoom`() {
         assertEquals(256.0, tileDisplaySizePx(10.0), 1e-9)
-        assertTrue(tileDisplaySizePx(10.5) > 256.0)
-        assertTrue(tileDisplaySizePx(10.5) < 512.0)
+        // Nearest integer tile zoom: below .5 tiles scale up from the
+        // lower zoom, above .5 they scale down from the higher zoom.
+        assertTrue(tileDisplaySizePx(10.4) > 256.0)
+        assertTrue(tileDisplaySizePx(10.4) < 512.0)
+        assertTrue(tileDisplaySizePx(10.6) < 256.0)
+        assertTrue(tileDisplaySizePx(10.6) > 128.0)
         // The center tile's top-left sits half a tile from center
         // when the viewport centers exactly on a tile corner (0,0).
         val (left, top) = tileTopLeftScreen(
