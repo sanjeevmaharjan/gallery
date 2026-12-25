@@ -34,8 +34,24 @@ class GalleryStore(context: Context) {
             GallerySettings.ALL_KEYS.associateWith { prefs.getString(it, null) }
         )
         set(value) {
+            // The map consent dialog writes through GalleryStore directly
+            // (MapScreen gets no settings callback), so GalleryApp's
+            // in-memory copy can be stale about the consent choice. Never
+            // let a stale copy (consent "not asked") silently undo an
+            // answered consent; explicit changes always carry
+            // onlineMapConsentAsked = true, and resetSettings() removes
+            // the keys outright, so both still work.
+            val stored = settings
+            val effective = if (
+                stored.onlineMapConsentAsked && !value.onlineMapConsentAsked
+            ) {
+                value.copy(
+                    onlineMapTiles = stored.onlineMapTiles,
+                    onlineMapConsentAsked = true
+                )
+            } else value
             val editor = prefs.edit()
-            value.toMap().forEach { (key, v) -> editor.putString(key, v) }
+            effective.toMap().forEach { (key, v) -> editor.putString(key, v) }
             editor.apply()
         }
 
