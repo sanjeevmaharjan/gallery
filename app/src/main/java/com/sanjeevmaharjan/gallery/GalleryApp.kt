@@ -286,8 +286,7 @@ private fun ViewerScreen(
             notice?.let { text ->
                 BasicText(
                     text,
-                    style = GalleryType.Body,
-                    textAlign = TextAlign.Center,
+                    style = GalleryType.Body.copy(textAlign = TextAlign.Center),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(16.dp)
@@ -454,7 +453,7 @@ private fun loadBitmap(context: Context, uri: Uri, maxDimension: Int): Bitmap? =
 @Composable
 private fun EmptyMessage(text: String) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        BasicText(text, style = GalleryType.Body, textAlign = TextAlign.Center)
+        BasicText(text, style = GalleryType.Body.copy(textAlign = TextAlign.Center))
     }
 }
 

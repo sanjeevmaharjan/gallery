@@ -91,8 +91,7 @@ private fun PermissionScreen(onRequest: () -> Unit) {
             "This gallery shows the photos and videos already on your phone, " +
                 "organized by folder. Nothing leaves the device — there is no " +
                 "account, no cloud, and no internet permission.",
-            style = GalleryType.Body,
-            textAlign = TextAlign.Center,
+            style = GalleryType.Body.copy(textAlign = TextAlign.Center),
             modifier = Modifier.padding(vertical = 16.dp)
         )
         BasicText(
