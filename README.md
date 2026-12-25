@@ -70,13 +70,18 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline by defa
   hint, info, and the system bars (edge swipe reveals them transiently);
   tap again to bring chrome back. Controls also auto-hide after a few
   idle seconds (Settings > Auto-hide viewer controls, on by default).
-  Swipe left/right for prev/next (also on video pages), pinch to zoom
+  Swipe left/right for prev/next (also on video pages; short quick
+  swipes page too), pinch to zoom
   and pan while zoomed, double-tap to toggle zoom, video playback with
   Play/Pause and ±10s overlay controls that hide with the chrome.
   Swipe up or long-press for file info / nerd stats (EXIF, dimensions,
   exact size, path, ids), swipe down to hide info or — if info is
   hidden — close back to the grid. A one-line gesture hint shows
   briefly when the viewer opens. Slideshow chrome is the same overlay.
+  Photos load progressively: the cached thumbnail paints instantly,
+  then a direct decode of the original swaps in at screen resolution
+  (neighbors preload, zooming past 2x upgrades further), so the
+  preview sharpens instead of staying at thumbnail quality.
 - Overlay action bar (scrollable, nothing in a hidden menu): Share,
   Favorite, Info (incl. EXIF camera/ISO/aperture/exposure/focal
   length/date; GPS only if Android exposes it), Edit, Rename, Move,

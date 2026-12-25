@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -54,6 +55,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -100,7 +102,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -1946,6 +1950,18 @@ private fun ViewerScreen(
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = !zoomed,
+            // Responsive paging: default snap threshold is half a
+            // page, so quick short swipes snapped back and looked
+            // ignored. Lower threshold + faster settle; neighbors
+            // precomposed so their screen-res decode preloads and
+            // the next swipe lands sharp instead of decoding then.
+            flingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                snapPositionalThreshold = VIEWER_PAGER_SNAP_THRESHOLD,
+                snapAnimationSpec = tween(180)
+            ),
+            beyondViewportPageCount = 1,
+            key = { items[it].id },
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val item = items[page]
@@ -2206,20 +2222,63 @@ private fun ZoomableImage(
     onLongPress: () -> Unit,
     onVerticalSwipe: (totalDragY: Float, thresholdPx: Float) -> Unit
 ) {
-    val bitmap by rememberBitmap(item, maxDimension = 2048)
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val screenMaxPx = remember(configuration, density) {
+        (maxOf(configuration.screenWidthDp, configuration.screenHeightDp) *
+            density.density).roundToInt()
+    }
+
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
     // Drag-down-to-close follows the finger and fades the photo.
     var dragDownY by remember(item.id) { mutableFloatStateOf(0f) }
 
-    // Only the visible page controls pager scrolling (adjacent pages are
-    // composed too and would otherwise report their unzoomed state).
+    // Progressive loading: cached thumbnail paints instantly, then a
+    // direct decode of the original swaps in (screen-res for
+    // neighbors, higher for current, higher still when zoomed).
+    // Same Image composable + ContentScale, so the swap has no
+    // flicker or layout shift.
+    val preview by rememberBitmap(item, maxDimension = 512)
+    var sharp by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    val zoomTier = scale > 2f
+    LaunchedEffect(item.id, isCurrent, zoomTier) {
+        val cap = viewerDecodeCap(screenMaxPx, isCurrent, if (zoomTier) 3f else 1f)
+        val loaded = loadViewerBitmap(context, item, cap, isCurrent)
+        if (loaded != null) {
+            val existing = sharp
+            if (existing == null ||
+                loaded.width.toLong() * loaded.height >=
+                existing.width.toLong() * existing.height
+            ) {
+                sharp = loaded
+            }
+        }
+    }
+    val bitmap = sharp ?: preview
+
+    // Only the visible page controls pager scrolling (adjacent pages
+    // are composed too and would otherwise report their state).
+    // Leaving a page resets its zoom so returning to it (or the
+    // shared zoomed flag) never blocks paging.
+    LaunchedEffect(isCurrent) {
+        if (!isCurrent) {
+            scale = 1f
+            offset = Offset.Zero
+            dragDownY = 0f
+        }
+    }
     LaunchedEffect(scale, isCurrent) {
         if (isCurrent) onZoomChanged(scale > 1f)
     }
 
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        scale = (scale * zoomChange).coerceIn(1f, 6f)
+        val raw = (scale * zoomChange).coerceIn(1f, 6f)
+        // Pinching back out snaps to exactly 1x (see
+        // viewerSnappedScale); zooming in is never snapped, or a
+        // pinch could never get started.
+        scale = if (zoomChange < 1f) viewerSnappedScale(raw) else raw
         offset = if (scale > 1f) offset + panChange else Offset.Zero
     }
 
@@ -2242,26 +2301,14 @@ private fun ZoomableImage(
             }
             .then(
                 if (scale <= 1f) {
-                    Modifier.pointerInput(item.id) {
-                        var totalDragY = 0f
-                        val thresholdPx = 72.dp.toPx()
-                        detectVerticalDragGestures(
-                            onDragStart = { totalDragY = 0f },
-                            onDragEnd = {
-                                dragDownY = 0f
-                                onVerticalSwipe(totalDragY, thresholdPx)
-                            },
-                            onDragCancel = {
-                                totalDragY = 0f
-                                dragDownY = 0f
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                totalDragY += dragAmount
-                                dragDownY = totalDragY.coerceAtLeast(0f)
-                            }
-                        )
-                    }
+                    Modifier.viewerVerticalDrag(
+                        onDragY = { dragDownY = it.coerceAtLeast(0f) },
+                        onDragEnd = { totalDragY ->
+                            dragDownY = 0f
+                            onVerticalSwipe(totalDragY, 72.dp.toPx())
+                        },
+                        onDragCancel = { dragDownY = 0f }
+                    )
                 } else Modifier
             ),
         contentAlignment = Alignment.Center
@@ -2287,6 +2334,60 @@ private fun ZoomableImage(
                 "Loading…",
                 style = GalleryType.Caption
             )
+        }
+    }
+}
+
+/**
+ * Vertical info/close drag that only claims clearly-vertical
+ * movement. The stock detectVerticalDragGestures raced the pager
+ * for diagonal quick swipes and sometimes won, so next/prev swipes
+ * did nothing. Here, once movement passes touch slop without being
+ * clearly vertical, this detector stands down without consuming
+ * anything and the pager owns the gesture.
+ */
+private fun Modifier.viewerVerticalDrag(
+    onDragY: (Float) -> Unit,
+    onDragEnd: (totalDragY: Float) -> Unit,
+    onDragCancel: () -> Unit
+): Modifier = pointerInput(Unit) {
+    val touchSlop = viewConfiguration.touchSlop
+    awaitPointerEventScope {
+        while (true) {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var totalX = 0f
+            var totalY = 0f
+            var claimed = false
+            var stoodDown = false
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id }
+                    ?: break
+                if (change.changedToUpOrCanceled()) {
+                    if (claimed) onDragEnd(totalY) else onDragCancel()
+                    break
+                }
+                val delta = change.positionChange()
+                totalX += delta.x
+                totalY += delta.y
+                if (!claimed && !stoodDown) {
+                    val distance = maxOf(
+                        kotlin.math.abs(totalX), kotlin.math.abs(totalY)
+                    )
+                    if (distance > touchSlop) {
+                        if (viewerDragIsVertical(totalX, totalY)) {
+                            claimed = true
+                        } else {
+                            // Horizontal/diagonal: pager's gesture.
+                            stoodDown = true
+                        }
+                    }
+                }
+                if (claimed) {
+                    change.consume()
+                    onDragY(totalY)
+                }
+            }
         }
     }
 }
