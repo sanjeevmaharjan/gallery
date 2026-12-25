@@ -188,6 +188,51 @@ private fun ActionButton(
 }
 
 
+
+/**
+ * Floating Photos/Folders tab pill, overlaid on the content instead of
+ * taking a whole header line — photos get the full screen.
+ */
+@Composable
+private fun FloatingTabs(photosSelected: Boolean, onSelect: (Boolean) -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(bottom = 14.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.Black.copy(alpha = 0.72f))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            TabPill("Photos", selected = photosSelected) { onSelect(true) }
+            TabPill("Folders", selected = !photosSelected) { onSelect(false) }
+        }
+    }
+}
+
+@Composable
+private fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) GalleryColors.Accent else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 9.dp)
+    ) {
+        BasicText(
+            label,
+            style = GalleryType.Button.copy(
+                color = if (selected) GalleryColors.Background else GalleryColors.TextPrimary
+            )
+        )
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Photos screen: masonry of everything, oldest at top, newest at bottom.
 // ---------------------------------------------------------------------------
@@ -199,13 +244,7 @@ private fun MasonryScreen(
     onShowFolders: () -> Unit,
     onOpen: (Int) -> Unit
 ) {
-    Column(Modifier.fillMaxSize()) {
-        TopBar(
-            title = "Gallery",
-            subtitle = if (loading) "Loading…" else "${items.size} photos & videos",
-            actionLabel = "Folders",
-            onAction = onShowFolders
-        )
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
         if (!loading && items.isEmpty()) {
             EmptyMessage("No photos or videos found on this device.")
         } else {
@@ -218,7 +257,7 @@ private fun MasonryScreen(
                 columns = StaggeredGridCells.Adaptive(120.dp),
                 modifier = Modifier.fillMaxSize(),
                 reverseLayout = true,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(2.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 84.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalItemSpacing = 2.dp
             ) {
@@ -246,6 +285,7 @@ private fun MasonryScreen(
                 }
             }
         }
+        FloatingTabs(photosSelected = true) { if (!it) onShowFolders() }
     }
 }
 
@@ -260,20 +300,14 @@ private fun FolderListScreen(
     onShowPhotos: () -> Unit,
     onOpen: (MediaFolder) -> Unit
 ) {
-    Column(Modifier.fillMaxSize()) {
-        TopBar(
-            title = "Folders",
-            subtitle = if (loading) "Loading…" else "${folders.size} folders",
-            actionLabel = "Photos",
-            onAction = onShowPhotos
-        )
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
         if (!loading && folders.isEmpty()) {
             EmptyMessage("No photos or videos found on this device.")
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 84.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -304,6 +338,7 @@ private fun FolderListScreen(
                 }
             }
         }
+        FloatingTabs(photosSelected = false) { if (it) onShowPhotos() }
     }
 }
 
