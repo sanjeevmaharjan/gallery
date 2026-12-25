@@ -1,16 +1,26 @@
 package com.sanjeevmaharjan.gallery
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.util.Size
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +44,9 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -47,88 +59,450 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.widget.VideoView
 
-/** Simple in-app navigation: photos/folders -> folder grid -> viewer. */
+/** Simple in-app navigation: tabs -> folder grid -> viewer, plus tools. */
 sealed interface Screen {
     data object Photos : Screen
     data object Folders : Screen
+    data object Favorites : Screen
+    data object Vault : Screen
     data class FolderGrid(val folder: MediaFolder) : Screen
     data class Viewer(
         val items: List<MediaItem>,
         val startIndex: Int,
         val back: Screen
     ) : Screen
+    data class Slideshow(val items: List<MediaItem>, val back: Screen) : Screen
+    data class Editor(val item: MediaItem, val back: Screen) : Screen
 }
+
+enum class TransferMode { MOVE, COPY }
 
 @Composable
 fun GalleryApp(
     folders: List<MediaFolder>,
-    loading: Boolean
+    loading: Boolean,
+    onReload: () -> Unit = {}
 ) {
-    var screen by remember { mutableStateOf<Screen>(Screen.Photos) }
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val store = remember { GalleryStore(context) }
+    val vault = remember { Vault(context) }
 
-    // Every photo/video across all folders, newest first. The masonry grid
-    // lays this out in reverse (see MasonryScreen), so on screen the list
-    // reads oldest at top -> newest at bottom.
-    val allItems = remember(folders) {
-        folders.flatMap { it.items }.sortedByDescending { it.dateTakenMillis }
+    var screen by remember { mutableStateOf<Screen>(Screen.Photos) }
+    var favorites by remember { mutableStateOf(store.favorites) }
+    var hiddenBucketIds by remember { mutableStateOf(store.hiddenBucketIds) }
+    var query by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(SortOption.DATE_NEWEST_AT_BOTTOM) }
+    var showTools by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var undoTrashItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var pendingWriteAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingTrashWasRestore by remember { mutableStateOf(false) }
+    var transfer by remember {
+        mutableStateOf<Pair<TransferMode, List<MediaItem>>?>(null)
+    }
+    var renameTarget by remember { mutableStateOf<MediaItem?>(null) }
+
+    val allItemsRaw = remember(folders) { folders.flatMap { it.items } }
+    val visibleItems = remember(allItemsRaw, hiddenBucketIds, query, sort) {
+        sortForMasonry(
+            filterBySearch(excludeHiddenFolders(allItemsRaw, hiddenBucketIds), query),
+            sort
+        )
+    }
+    val favoriteItems = remember(visibleItems, favorites) {
+        visibleItems.filter { it.key() in favorites }
+    }
+    val shownFolders = remember(folders, hiddenBucketIds) {
+        visibleFolders(folders, hiddenBucketIds)
+    }
+    val selectedItems = remember(allItemsRaw, selection) {
+        allItemsRaw.filter { it.key() in selection }
     }
 
-    // System back walks up one level instead of exiting the app.
-    BackHandler(enabled = screen !is Screen.Photos) {
-        screen = when (val current = screen) {
-            is Screen.Viewer -> current.back
-            is Screen.FolderGrid -> Screen.Folders
-            else -> Screen.Photos
+    fun showNotice(text: String) { notice = text }
+
+    // Consent flows (Android 11+): trash/restore and write (rename/move).
+    val trashLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            if (pendingTrashWasRestore) {
+                showNotice("Restored from trash")
+                undoTrashItems = emptyList()
+            } else {
+                showNotice("Moved to trash (kept ~30 days by Android)")
+            }
+            selection = emptySet()
+            onReload()
+        } else {
+            showNotice("Trash request declined — nothing changed")
+            if (!pendingTrashWasRestore) undoTrashItems = emptyList()
+        }
+    }
+    val writeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val action = pendingWriteAction
+        pendingWriteAction = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            action?.invoke()
+        } else {
+            showNotice("Permission declined — nothing changed")
         }
     }
 
-    when (val current = screen) {
-        is Screen.Photos -> MasonryScreen(
-            items = allItems,
-            loading = loading,
-            onShowFolders = { screen = Screen.Folders },
-            onOpen = { index ->
-                screen = Screen.Viewer(allItems, index, back = Screen.Photos)
+    fun requestTrash(items: List<MediaItem>, restore: Boolean = false) {
+        if (items.isEmpty()) return
+        val pending = MediaActions.trashRequest(context, items, trash = !restore)
+        if (pending != null) {
+            pendingTrashWasRestore = restore
+            if (!restore) undoTrashItems = items
+            trashLauncher.launch(
+                IntentSenderRequest.Builder(pending.intentSender).build()
+            )
+        } else if (restore) {
+            showNotice("Restore needs Android 11 or newer")
+        } else {
+            scope.launch {
+                val deleted = withContext(Dispatchers.IO) {
+                    MediaActions.deleteDirectly(context, items)
+                }
+                showNotice("Deleted $deleted item(s)")
+                selection = emptySet()
+                onReload()
             }
-        )
+        }
+    }
 
-        is Screen.Folders -> FolderListScreen(
-            folders = folders,
-            loading = loading,
-            onShowPhotos = { screen = Screen.Photos },
-            onOpen = { screen = Screen.FolderGrid(it) }
-        )
+    /** Run a rename/move, asking for write consent first on Android 11+. */
+    fun withWriteConsent(items: List<MediaItem>, action: () -> Unit) {
+        val pending = MediaActions.writeRequest(context, items)
+        if (pending != null) {
+            pendingWriteAction = action
+            writeLauncher.launch(
+                IntentSenderRequest.Builder(pending.intentSender).build()
+            )
+        } else {
+            action()
+        }
+    }
 
-        is Screen.FolderGrid -> PhotoGridScreen(
-            folder = current.folder,
-            onBack = { screen = Screen.Folders },
-            onOpen = { index ->
-                screen = Screen.Viewer(
-                    current.folder.items, index,
-                    back = Screen.FolderGrid(current.folder)
-                )
+    fun toggleFavorite(item: MediaItem) {
+        favorites = toggleFavorite(favorites, item.key())
+        store.favorites = favorites
+        showNotice(
+            if (item.key() in favorites) "Added to Favorites"
+            else "Removed from Favorites"
+        )
+    }
+
+    fun addToVault(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        scope.launch {
+            val added = withContext(Dispatchers.IO) {
+                items.count { vault.add(it) }
             }
-        )
+            if (added > 0) {
+                showNotice("Encrypted $added item(s) into the vault. " +
+                    "Originals still in your gallery — delete them if you " +
+                    "want them only in the vault.")
+                selection = emptySet()
+            } else {
+                showNotice("Could not add to vault")
+            }
+        }
+    }
 
-        is Screen.Viewer -> ViewerScreen(
-            items = current.items,
-            startIndex = current.startIndex,
-            onBack = { screen = current.back }
-        )
+    // System back walks up one level instead of exiting the app.
+    BackHandler(enabled = screen !is Screen.Photos || selection.isNotEmpty() || showTools) {
+        when {
+            showTools -> showTools = false
+            selection.isNotEmpty() -> selection = emptySet()
+            else -> screen = when (val current = screen) {
+                is Screen.Viewer -> current.back
+                is Screen.Slideshow -> current.back
+                is Screen.Editor -> current.back
+                is Screen.FolderGrid -> Screen.Folders
+                else -> Screen.Photos
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        when (val current = screen) {
+            is Screen.Photos -> MasonryScreen(
+                items = visibleItems,
+                loading = loading,
+                selected = selection,
+                emptyText = if (query.isNotBlank()) {
+                    "No matches for \"$query\"."
+                } else "No photos or videos found on this device.",
+                onToggleSelect = { selection = toggleSelection(selection, it.key()) },
+                onOpen = { index ->
+                    screen = Screen.Viewer(visibleItems, index, back = Screen.Photos)
+                }
+            )
+
+            is Screen.Favorites -> MasonryScreen(
+                items = favoriteItems,
+                loading = loading,
+                selected = selection,
+                emptyText = "No favorites yet. Open a photo and tap Favorite.",
+                onToggleSelect = { selection = toggleSelection(selection, it.key()) },
+                onOpen = { index ->
+                    screen = Screen.Viewer(favoriteItems, index, back = Screen.Favorites)
+                }
+            )
+
+            is Screen.Folders -> FolderListScreen(
+                folders = shownFolders,
+                loading = loading,
+                onOpen = { screen = Screen.FolderGrid(it) }
+            )
+
+            is Screen.Vault -> VaultScreen(
+                store = store,
+                vault = vault,
+                onNotice = ::showNotice,
+                onReload = onReload
+            )
+
+            is Screen.FolderGrid -> PhotoGridScreen(
+                folder = current.folder,
+                selected = selection,
+                onBack = { screen = Screen.Folders },
+                onToggleSelect = { selection = toggleSelection(selection, it.key()) },
+                onOpen = { index ->
+                    screen = Screen.Viewer(
+                        current.folder.items, index,
+                        back = Screen.FolderGrid(current.folder)
+                    )
+                }
+            )
+
+            is Screen.Viewer -> ViewerScreen(
+                items = current.items,
+                startIndex = current.startIndex,
+                favorites = favorites,
+                onBack = { screen = current.back },
+                onToggleFavorite = ::toggleFavorite,
+                onDelete = { item ->
+                    requestTrash(listOf(item))
+                    screen = current.back
+                },
+                onRename = { renameTarget = it },
+                onTransfer = { mode, item -> transfer = mode to listOf(item) },
+                onEdit = { item ->
+                    screen = Screen.Editor(item, back = current)
+                },
+                onSlideshow = {
+                    screen = Screen.Slideshow(current.items, back = current)
+                },
+                onVault = { addToVault(listOf(it)) }
+            )
+
+            is Screen.Slideshow -> SlideshowScreen(
+                items = current.items,
+                onClose = { screen = current.back }
+            )
+
+            is Screen.Editor -> EditorScreen(
+                item = current.item,
+                onClose = { screen = current.back },
+                onSaved = {
+                    showNotice("Saved edited copy to Pictures/GalleryEdited")
+                    onReload()
+                    screen = current.back
+                },
+                onNotice = ::showNotice
+            )
+        }
+
+        // Floating tab pill on the four tab screens only (no header line).
+        val tab = when (screen) {
+            is Screen.Photos -> "Photos"
+            is Screen.Folders -> "Folders"
+            is Screen.Favorites -> "Favorites"
+            is Screen.Vault -> "Vault"
+            else -> null
+        }
+        if (tab != null && selection.isEmpty()) {
+            FloatingTabs(selected = tab) { chosen ->
+                screen = when (chosen) {
+                    "Folders" -> Screen.Folders
+                    "Favorites" -> Screen.Favorites
+                    "Vault" -> Screen.Vault
+                    else -> Screen.Photos
+                }
+            }
+            if (tab == "Photos" || tab == "Favorites") {
+                Box(
+                    Modifier.fillMaxSize().statusBarsPadding().padding(12.dp),
+                    contentAlignment = Alignment.TopEnd
+                ) {
+                    ActionButton("Search / Sort") { showTools = true }
+                }
+            }
+        }
+
+        if (selection.isNotEmpty()) {
+            SelectionBar(
+                count = selection.size,
+                onShare = { shareItems(context, selectedItems) },
+                onFavorite = {
+                    favorites = favorites + selection
+                    store.favorites = favorites
+                    showNotice("Added ${selection.size} to Favorites")
+                    selection = emptySet()
+                },
+                onMove = { transfer = TransferMode.MOVE to selectedItems },
+                onCopy = { transfer = TransferMode.COPY to selectedItems },
+                onVault = { addToVault(selectedItems) },
+                onDelete = { requestTrash(selectedItems) },
+                onDone = { selection = emptySet() }
+            )
+        }
+
+        if (showTools) {
+            ToolsPanel(
+                query = query,
+                onQueryChange = { query = it },
+                sort = sort,
+                onSortChange = { sort = it },
+                folders = folders,
+                hiddenBucketIds = hiddenBucketIds,
+                onToggleHidden = { bucketId ->
+                    hiddenBucketIds = if (bucketId in hiddenBucketIds) {
+                        hiddenBucketIds - bucketId
+                    } else hiddenBucketIds + bucketId
+                    store.hiddenBucketIds = hiddenBucketIds
+                },
+                onSlideshow = {
+                    showTools = false
+                    if (visibleItems.isNotEmpty()) {
+                        screen = Screen.Slideshow(visibleItems, back = Screen.Photos)
+                    }
+                },
+                onClose = { showTools = false }
+            )
+        }
+
+        transfer?.let { (mode, items) ->
+            DestinationPicker(
+                title = if (mode == TransferMode.MOVE) {
+                    "Move ${items.size} item(s) to…"
+                } else "Copy ${items.size} item(s) to…",
+                knownPaths = knownRelativePaths(allItemsRaw),
+                onCancel = { transfer = null },
+                onPick = { relativePath ->
+                    transfer = null
+                    if (mode == TransferMode.COPY) {
+                        scope.launch {
+                            val copied = withContext(Dispatchers.IO) {
+                                MediaActions.copy(context, items, relativePath)
+                            }
+                            showNotice("Copied $copied of ${items.size} to $relativePath")
+                            selection = emptySet()
+                            onReload()
+                        }
+                    } else {
+                        withWriteConsent(items) {
+                            scope.launch {
+                                val moved = withContext(Dispatchers.IO) {
+                                    MediaActions.move(context, items, relativePath)
+                                }
+                                showNotice(
+                                    if (moved > 0) {
+                                        "Moved $moved of ${items.size} to $relativePath"
+                                    } else {
+                                        "Move failed (needs Android 10+ and write access)"
+                                    }
+                                )
+                                selection = emptySet()
+                                onReload()
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        renameTarget?.let { item ->
+            RenameDialog(
+                item = item,
+                onCancel = { renameTarget = null },
+                onConfirm = { typed ->
+                    val newName = sanitizedRename(item.name, typed)
+                    renameTarget = null
+                    if (newName == null) {
+                        showNotice("Invalid name")
+                    } else {
+                        withWriteConsent(listOf(item)) {
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    MediaActions.rename(context, item, newName)
+                                }
+                                showNotice(
+                                    if (ok) "Renamed to $newName" else "Rename failed"
+                                )
+                                onReload()
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        // Notice toast with optional Undo (trash restore).
+        notice?.let { text ->
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(GalleryColors.SurfacePressed)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BasicText(text, style = GalleryType.Body)
+                if (undoTrashItems.isNotEmpty()) {
+                    ActionButton("Undo") {
+                        val items = undoTrashItems
+                        notice = null
+                        requestTrash(items, restore = true)
+                    }
+                }
+            }
+            LaunchedEffect(text) {
+                kotlinx.coroutines.delay(4000)
+                if (notice == text) {
+                    notice = null
+                    undoTrashItems = emptyList()
+                }
+            }
+        }
     }
 }
 
@@ -189,11 +563,11 @@ private fun ActionButton(
 
 
 /**
- * Floating Photos/Folders tab pill, overlaid on the content instead of
- * taking a whole header line — photos get the full screen.
+ * Floating tab pill, overlaid on the content instead of taking a whole
+ * header line — photos get the full screen.
  */
 @Composable
-private fun FloatingTabs(photosSelected: Boolean, onSelect: (Boolean) -> Unit) {
+private fun FloatingTabs(selected: String, onSelect: (String) -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
@@ -205,11 +579,13 @@ private fun FloatingTabs(photosSelected: Boolean, onSelect: (Boolean) -> Unit) {
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.Black.copy(alpha = 0.72f))
+                .horizontalScroll(rememberScrollState())
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            TabPill("Photos", selected = photosSelected) { onSelect(true) }
-            TabPill("Folders", selected = !photosSelected) { onSelect(false) }
+            listOf("Photos", "Folders", "Favorites", "Vault").forEach { label ->
+                TabPill(label, selected = label == selected) { onSelect(label) }
+            }
         }
     }
 }
@@ -221,7 +597,7 @@ private fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(999.dp))
             .background(if (selected) GalleryColors.Accent else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 9.dp)
+            .padding(horizontal = 16.dp, vertical = 9.dp)
     ) {
         BasicText(
             label,
@@ -232,20 +608,43 @@ private fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
+@Composable
+private fun SelectionBadge() {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(GalleryColors.Accent.copy(alpha = 0.35f))
+            .padding(6.dp),
+        contentAlignment = Alignment.TopEnd
+    ) {
+        BasicText(
+            "✓",
+            style = GalleryType.Title.copy(color = Color.White),
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(GalleryColors.Accent)
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Photos screen: masonry of everything, oldest at top, newest at bottom.
 // ---------------------------------------------------------------------------
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MasonryScreen(
     items: List<MediaItem>,
     loading: Boolean,
-    onShowFolders: () -> Unit,
+    selected: Set<String>,
+    emptyText: String,
+    onToggleSelect: (MediaItem) -> Unit,
     onOpen: (Int) -> Unit
 ) {
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         if (!loading && items.isEmpty()) {
-            EmptyMessage("No photos or videos found on this device.")
+            EmptyMessage(emptyText)
         } else {
             // items arrive newest-first; reverseLayout anchors the first
             // (newest) item at the bottom and stacks older items above it.
@@ -267,9 +666,19 @@ private fun MasonryScreen(
                             .fillMaxWidth()
                             .aspectRatio(item.aspectRatio)
                             .clip(RoundedCornerShape(4.dp))
-                            .clickable { onOpen(index) }
+                            .combinedClickable(
+                                onClick = {
+                                    if (selected.isNotEmpty()) {
+                                        onToggleSelect(item)
+                                    } else onOpen(index)
+                                },
+                                onLongClick = { onToggleSelect(item) }
+                            )
                     ) {
                         MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
+                        if (item.key() in selected) {
+                            SelectionBadge()
+                        }
                         if (item.isVideo) {
                             BasicText(
                                 "▶ ${formatDuration(item.durationMillis)}",
@@ -284,7 +693,6 @@ private fun MasonryScreen(
                 }
             }
         }
-        FloatingTabs(photosSelected = true) { if (!it) onShowFolders() }
     }
 }
 
@@ -296,7 +704,6 @@ private fun MasonryScreen(
 private fun FolderListScreen(
     folders: List<MediaFolder>,
     loading: Boolean,
-    onShowPhotos: () -> Unit,
     onOpen: (MediaFolder) -> Unit
 ) {
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -337,7 +744,6 @@ private fun FolderListScreen(
                 }
             }
         }
-        FloatingTabs(photosSelected = false) { if (it) onShowPhotos() }
     }
 }
 
@@ -346,9 +752,12 @@ private fun FolderListScreen(
 // ---------------------------------------------------------------------------
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun PhotoGridScreen(
     folder: MediaFolder,
+    selected: Set<String>,
     onBack: () -> Unit,
+    onToggleSelect: (MediaItem) -> Unit,
     onOpen: (Int) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -365,9 +774,19 @@ private fun PhotoGridScreen(
                 Box(
                     modifier = Modifier
                         .aspectRatio(1f)
-                        .clickable { onOpen(index) }
+                        .combinedClickable(
+                            onClick = {
+                                if (selected.isNotEmpty()) {
+                                    onToggleSelect(item)
+                                } else onOpen(index)
+                            },
+                            onLongClick = { onToggleSelect(item) }
+                        )
                 ) {
                     MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
+                    if (item.key() in selected) {
+                        SelectionBadge()
+                    }
                     if (item.isVideo) {
                         BasicText(
                             "▶ ${formatDuration(item.durationMillis)}",
@@ -392,14 +811,21 @@ private fun PhotoGridScreen(
 private fun ViewerScreen(
     items: List<MediaItem>,
     startIndex: Int,
-    onBack: () -> Unit
+    favorites: Set<String>,
+    onBack: () -> Unit,
+    onToggleFavorite: (MediaItem) -> Unit,
+    onDelete: (MediaItem) -> Unit,
+    onRename: (MediaItem) -> Unit,
+    onTransfer: (TransferMode, MediaItem) -> Unit,
+    onEdit: (MediaItem) -> Unit,
+    onSlideshow: () -> Unit,
+    onVault: (MediaItem) -> Unit
 ) {
     val context = LocalContext.current
     val pagerState = rememberPagerState(initialPage = startIndex) { items.size }
     val current = items[pagerState.currentPage]
     var showInfo by remember { mutableStateOf(false) }
     var zoomed by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         TopBar(
@@ -415,11 +841,19 @@ private fun ViewerScreen(
                 userScrollEnabled = !zoomed,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
-                ZoomableImage(
-                    item = items[page],
-                    isCurrent = page == pagerState.currentPage,
-                    onZoomChanged = { zoomed = it }
-                )
+                val item = items[page]
+                if (item.isVideo) {
+                    VideoPlayer(
+                        item = item,
+                        isCurrent = page == pagerState.currentPage
+                    )
+                } else {
+                    ZoomableImage(
+                        item = item,
+                        isCurrent = page == pagerState.currentPage,
+                        onZoomChanged = { zoomed = it }
+                    )
+                }
             }
             if (showInfo) {
                 InfoPanel(
@@ -427,38 +861,36 @@ private fun ViewerScreen(
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }
-            notice?.let { text ->
-                BasicText(
-                    text,
-                    style = GalleryType.Body.copy(textAlign = TextAlign.Center),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(16.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(GalleryColors.SurfacePressed)
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                )
-                LaunchedEffect(text) {
-                    kotlinx.coroutines.delay(2200)
-                    notice = null
-                }
-            }
         }
 
         // Visible bottom action bar — every action is a labeled button.
+        // Horizontally scrollable so nothing is hidden in a menu.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(GalleryColors.Surface)
                 .navigationBarsPadding()
+                .horizontalScroll(rememberScrollState())
                 .padding(10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ActionButton("Share") { shareItem(context, current) }
-            ActionButton("Favorite") { notice = "Favorites coming soon" } // TODO
-            ActionButton(if (showInfo) "Hide info" else "Info") { showInfo = !showInfo }
+            ActionButton(
+                if (current.key() in favorites) "★ Favorite" else "☆ Favorite"
+            ) { onToggleFavorite(current) }
+            ActionButton(if (showInfo) "Hide info" else "Info") {
+                showInfo = !showInfo
+            }
+            if (!current.isVideo) {
+                ActionButton("Edit") { onEdit(current) }
+            }
+            ActionButton("Rename") { onRename(current) }
+            ActionButton("Move") { onTransfer(TransferMode.MOVE, current) }
+            ActionButton("Copy") { onTransfer(TransferMode.COPY, current) }
+            ActionButton("Vault") { onVault(current) }
+            ActionButton("Slideshow") { onSlideshow() }
             ActionButton("Delete", color = GalleryColors.Danger) {
-                notice = "Delete coming soon (trash first)" // TODO: MediaStore trash flow
+                onDelete(current)
             }
         }
     }
@@ -466,8 +898,14 @@ private fun ViewerScreen(
 
 @Composable
 private fun InfoPanel(item: MediaItem, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     val date = remember(item.dateTakenMillis) {
         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(item.dateTakenMillis))
+    }
+    val exifLines by produceState<List<String>>(emptyList(), item.uri) {
+        value = withContext(Dispatchers.IO) {
+            MediaActions.readExifLines(context, item)
+        }
     }
     Column(
         modifier = modifier
@@ -485,7 +923,12 @@ private fun InfoPanel(item: MediaItem, modifier: Modifier = Modifier) {
         if (item.isVideo) {
             BasicText("Duration: ${formatDuration(item.durationMillis)}", style = GalleryType.Caption)
         }
-        // TODO: EXIF (camera, ISO, location) — see README roadmap.
+        if (item.width > 0 && item.height > 0) {
+            BasicText("Dimensions: ${item.width} × ${item.height}", style = GalleryType.Caption)
+        }
+        exifLines.forEach { line ->
+            BasicText(line, style = GalleryType.Caption)
+        }
     }
 }
 
@@ -534,12 +977,682 @@ private fun ZoomableImage(
             )
         } else {
             BasicText(
-                if (item.isVideo) "▶ Video playback coming soon" else "Loading…",
+                "Loading…",
                 style = GalleryType.Caption
             )
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Selection bar, tools panel, dialogs (all labeled, nothing hidden)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun SelectionBar(
+    count: Int,
+    onShare: () -> Unit,
+    onFavorite: () -> Unit,
+    onMove: () -> Unit,
+    onCopy: () -> Unit,
+    onVault: () -> Unit,
+    onDelete: () -> Unit,
+    onDone: () -> Unit
+) {
+    Box(
+        Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 14.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.Black.copy(alpha = 0.85f))
+                .horizontalScroll(rememberScrollState())
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicText("$count selected", style = GalleryType.Button)
+            ActionButton("Share", onClick = onShare)
+            ActionButton("Favorite", onClick = onFavorite)
+            ActionButton("Move", onClick = onMove)
+            ActionButton("Copy", onClick = onCopy)
+            ActionButton("Vault", onClick = onVault)
+            ActionButton("Delete", color = GalleryColors.Danger, onClick = onDelete)
+            ActionButton("Done", onClick = onDone)
+        }
+    }
+}
+
+@Composable
+private fun LabeledTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(GalleryColors.SurfacePressed)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        if (value.isEmpty()) {
+            BasicText(placeholder, style = GalleryType.Caption)
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            textStyle = GalleryType.Body,
+            cursorBrush = SolidColor(GalleryColors.Accent),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun ToolsPanel(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    sort: SortOption,
+    onSortChange: (SortOption) -> Unit,
+    folders: List<MediaFolder>,
+    hiddenBucketIds: Set<Long>,
+    onToggleHidden: (Long) -> Unit,
+    onSlideshow: () -> Unit,
+    onClose: () -> Unit
+) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .background(GalleryColors.Surface)
+                .navigationBarsPadding()
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText("Search / Sort / Hide", style = GalleryType.Title)
+                ActionButton("Close", onClick = onClose)
+            }
+            LabeledTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = "Search by name or folder…",
+                modifier = Modifier.fillMaxWidth()
+            )
+            BasicText("Sort", style = GalleryType.Button)
+            SortOption.entries.forEach { option ->
+                ActionButton(
+                    label = (if (option == sort) "● " else "○ ") + option.label,
+                    onClick = { onSortChange(option) }
+                )
+            }
+            ActionButton("Start slideshow", onClick = onSlideshow)
+            BasicText(
+                "Hide folders (excluded from Photos and Folders)",
+                style = GalleryType.Button
+            )
+            folders.forEach { folder ->
+                val hidden = folder.bucketId in hiddenBucketIds
+                ActionButton(
+                    label = (if (hidden) "Hidden: " else "Shown: ") +
+                        "${folder.name} (${folder.count})",
+                    onClick = { onToggleHidden(folder.bucketId) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DestinationPicker(
+    title: String,
+    knownPaths: List<String>,
+    onCancel: () -> Unit,
+    onPick: (String) -> Unit
+) {
+    var newFolder by remember { mutableStateOf("") }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .background(GalleryColors.Surface)
+                .navigationBarsPadding()
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText(title, style = GalleryType.Title)
+                ActionButton("Cancel", onClick = onCancel)
+            }
+            knownPaths.forEach { path ->
+                ActionButton(path) { onPick(path) }
+            }
+            LabeledTextField(
+                value = newFolder,
+                onValueChange = { newFolder = it },
+                placeholder = "New folder name under Pictures/…",
+                modifier = Modifier.fillMaxWidth()
+            )
+            ActionButton("Use new folder") {
+                if (newFolder.isNotBlank()) {
+                    onPick(destinationRelativePath(newFolder))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameDialog(
+    item: MediaItem,
+    onCancel: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember(item.uri) {
+        mutableStateOf(item.name.substringBeforeLast('.'))
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier
+                .padding(24.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(GalleryColors.Surface)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            BasicText("Rename", style = GalleryType.Title)
+            BasicText("Current: ${item.name}", style = GalleryType.Caption)
+            LabeledTextField(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = "New name",
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("Cancel", onClick = onCancel)
+                ActionButton("Rename") { onConfirm(name) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Video playback (platform VideoView, custom labeled controls)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun VideoPlayer(item: MediaItem, isCurrent: Boolean) {
+    var playing by remember(item.uri) { mutableStateOf(false) }
+    var videoView by remember { mutableStateOf<VideoView?>(null) }
+
+    DisposableEffect(item.uri) {
+        onDispose { videoView?.stopPlayback() }
+    }
+    LaunchedEffect(isCurrent) {
+        if (!isCurrent) {
+            videoView?.pause()
+            playing = false
+        }
+    }
+
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    setVideoURI(item.uri)
+                    setOnPreparedListener { seekTo(1) }
+                    setOnCompletionListener { playing = false }
+                    videoView = this
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 16.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.Black.copy(alpha = 0.72f))
+                .padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ActionButton("-10s") {
+                videoView?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) }
+            }
+            ActionButton(if (playing) "Pause" else "▶ Play") {
+                val view = videoView ?: return@ActionButton
+                if (view.isPlaying) {
+                    view.pause(); playing = false
+                } else {
+                    view.start(); playing = true
+                }
+            }
+            ActionButton("+10s") {
+                videoView?.let { it.seekTo(it.currentPosition + 10_000) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Slideshow
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun SlideshowScreen(items: List<MediaItem>, onClose: () -> Unit) {
+    var index by remember { mutableStateOf(0) }
+    var playing by remember { mutableStateOf(true) }
+    if (items.isEmpty()) {
+        EmptyMessage("Nothing to show.")
+        return
+    }
+    val item = items[index.coerceIn(0, items.lastIndex)]
+    LaunchedEffect(index, playing) {
+        if (playing) {
+            kotlinx.coroutines.delay(3000)
+            index = nextSlideshowIndex(index, items.size)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        TopBar(
+            title = "Slideshow",
+            subtitle = "${index + 1} of ${items.size} — ${item.name}",
+            onBack = onClose
+        )
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            if (item.isVideo) {
+                MediaThumbnail(item = item, modifier = Modifier.fillMaxSize())
+            } else {
+                val bitmap by rememberBitmap(item.uri, maxDimension = 2048)
+                bitmap?.let { bmp ->
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(GalleryColors.Surface)
+                .navigationBarsPadding()
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            ActionButton("‹ Prev") {
+                index = if (index == 0) items.lastIndex else index - 1
+            }
+            ActionButton(if (playing) "Pause" else "Play") { playing = !playing }
+            ActionButton("Next ›") {
+                index = nextSlideshowIndex(index, items.size)
+            }
+            ActionButton("Close", onClick = onClose)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Basic editor: rotate, straighten, center-crop presets; saves a copy.
+// (No free-form crop handles or filters — see README.)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun EditorScreen(
+    item: MediaItem,
+    onClose: () -> Unit,
+    onSaved: () -> Unit,
+    onNotice: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val bitmap by rememberBitmap(item.uri, maxDimension = 2048)
+    var quarterTurns by remember(item.uri) { mutableStateOf(0) }
+    var straightenDegrees by remember(item.uri) { mutableFloatStateOf(0f) }
+    var cropAspect by remember(item.uri) { mutableStateOf<Float?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        TopBar(title = "Edit", subtitle = item.name, onBack = onClose)
+        Box(
+            Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = bitmap
+            if (bmp == null) {
+                BasicText("Loading…", style = GalleryType.Caption)
+            } else {
+                val aspect = cropAspect
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(
+                            aspect ?: (bmp.width.toFloat() / bmp.height)
+                        )
+                        .graphicsLayer(
+                            rotationZ = quarterTurns * 90f + straightenDegrees
+                        )
+                )
+            }
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(GalleryColors.Surface)
+                .navigationBarsPadding()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ActionButton("Rotate 90°") { quarterTurns = (quarterTurns + 1) % 4 }
+                ActionButton("Straighten -1°") {
+                    straightenDegrees = (straightenDegrees - 1f).coerceAtLeast(-15f)
+                }
+                ActionButton("Straighten +1°") {
+                    straightenDegrees = (straightenDegrees + 1f).coerceAtMost(15f)
+                }
+                ActionButton("Reset") {
+                    quarterTurns = 0; straightenDegrees = 0f; cropAspect = null
+                }
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ActionButton("Crop: Full") { cropAspect = null }
+                ActionButton("Crop: Square") { cropAspect = 1f }
+                ActionButton("Crop: 4:3") { cropAspect = 4f / 3f }
+                ActionButton("Crop: 3:4") { cropAspect = 3f / 4f }
+                ActionButton("Crop: 16:9") { cropAspect = 16f / 9f }
+            }
+            BasicText(
+                "Straighten: ${straightenDegrees.toInt()}° — saves a copy, " +
+                    "original untouched.",
+                style = GalleryType.Caption
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("Cancel", onClick = onClose)
+                ActionButton(if (saving) "Saving…" else "Save copy") {
+                    val bmp = bitmap ?: return@ActionButton
+                    if (saving) return@ActionButton
+                    saving = true
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            val edited = transformBitmap(
+                                bmp, quarterTurns * 90f + straightenDegrees,
+                                cropAspect
+                            )
+                            MediaActions.saveEditedBitmap(context, edited, item.name)
+                        }
+                        saving = false
+                        if (ok) onSaved() else onNotice("Save failed")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun transformBitmap(
+    source: Bitmap,
+    rotationDegrees: Float,
+    cropAspect: Float?
+): Bitmap {
+    var result = source
+    if (cropAspect != null) {
+        val (x, y, w, h) = centerCropRect(source.width, source.height, cropAspect)
+        if (w > 0 && h > 0) {
+            result = Bitmap.createBitmap(source, x, y, w, h)
+        }
+    }
+    if (rotationDegrees % 360f != 0f) {
+        val matrix = Matrix().apply { postRotate(rotationDegrees) }
+        result = Bitmap.createBitmap(
+            result, 0, 0, result.width, result.height, matrix, true
+        )
+    }
+    return result
+}
+
+// ---------------------------------------------------------------------------
+// Private vault screen (PIN gate + encrypted entries)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun VaultScreen(
+    store: GalleryStore,
+    vault: Vault,
+    onNotice: (String) -> Unit,
+    onReload: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var unlocked by remember { mutableStateOf(false) }
+    var pin by remember { mutableStateOf("") }
+    var entries by remember { mutableStateOf<List<VaultEntry>>(emptyList()) }
+    var viewing by remember { mutableStateOf<VaultEntry?>(null) }
+
+    fun refresh() {
+        scope.launch {
+            entries = withContext(Dispatchers.IO) { vault.entries() }
+        }
+    }
+    LaunchedEffect(unlocked) { if (unlocked) refresh() }
+
+    if (!unlocked) {
+        Column(
+            Modifier.fillMaxSize().statusBarsPadding().padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            BasicText("Private vault", style = GalleryType.Title)
+            Spacer(Modifier.height(12.dp))
+            BasicText(
+                if (store.hasVaultPin) {
+                    "Enter your PIN. Vault files are AES-GCM encrypted " +
+                        "with an AndroidKeyStore key."
+                } else {
+                    "Set a PIN (4+ digits). Vault files are AES-GCM " +
+                        "encrypted with an AndroidKeyStore key. " +
+                        "Forgot PIN = vault stays locked; there is no reset."
+                },
+                style = GalleryType.Body.copy(textAlign = TextAlign.Center)
+            )
+            Spacer(Modifier.height(16.dp))
+            LabeledTextField(
+                value = pin,
+                onValueChange = { pin = it.filter { c -> c.isDigit() }.take(12) },
+                placeholder = "PIN",
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(16.dp))
+            ActionButton(if (store.hasVaultPin) "Unlock" else "Set PIN and open") {
+                if (pin.length < 4) {
+                    onNotice("PIN must be at least 4 digits")
+                } else if (store.hasVaultPin) {
+                    if (store.verifyVaultPin(pin)) {
+                        unlocked = true; pin = ""
+                    } else onNotice("Wrong PIN")
+                } else {
+                    store.setVaultPin(pin)
+                    unlocked = true; pin = ""
+                    onNotice("Vault PIN set")
+                }
+            }
+        }
+        return
+    }
+
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+        if (entries.isEmpty()) {
+            EmptyMessage(
+                "Vault is empty. Open a photo and tap Vault, or long-press " +
+                    "to select several, then Vault."
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 2.dp, end = 2.dp, top = 2.dp, bottom = 84.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                items(entries, key = { it.id }) { entry ->
+                    Box(
+                        Modifier
+                            .aspectRatio(1f)
+                            .clickable { viewing = entry }
+                    ) {
+                        VaultThumbnail(vault = vault, entry = entry)
+                        BasicText(
+                            if (entry.isVideo) "▶ ${entry.name}" else entry.name,
+                            style = GalleryType.Caption.copy(color = Color.White),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+        Box(
+            Modifier.fillMaxSize().padding(12.dp),
+            contentAlignment = Alignment.TopEnd
+        ) {
+            ActionButton("Lock") { unlocked = false; viewing = null }
+        }
+    }
+
+    viewing?.let { entry ->
+        Box(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.92f))
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                TopBar(title = entry.name, onBack = { viewing = null })
+                Box(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    VaultThumbnail(
+                        vault = vault, entry = entry,
+                        modifier = Modifier.fillMaxSize(), fit = true
+                    )
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(GalleryColors.Surface)
+                        .navigationBarsPadding()
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    ActionButton("Restore") {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                val bytes = vault.readBytes(entry)
+                                bytes != null && MediaActions.saveRestoredBytes(
+                                    context, bytes, entry.name,
+                                    entry.mimeType, entry.isVideo
+                                )
+                            }
+                            if (ok) {
+                                withContext(Dispatchers.IO) { vault.remove(entry) }
+                                viewing = null
+                                refresh()
+                                onReload()
+                                onNotice("Restored to Pictures/GalleryVault")
+                            } else onNotice("Restore failed")
+                        }
+                    }
+                    ActionButton("Delete", color = GalleryColors.Danger) {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { vault.remove(entry) }
+                            viewing = null
+                            refresh()
+                            onNotice("Deleted from vault")
+                        }
+                    }
+                    ActionButton("Close") { viewing = null }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultThumbnail(
+    vault: Vault,
+    entry: VaultEntry,
+    modifier: Modifier = Modifier.fillMaxSize(),
+    fit: Boolean = false
+) {
+    val bitmap by produceState<Bitmap?>(null, entry.id) {
+        value = withContext(Dispatchers.IO) {
+            if (entry.isVideo) null else {
+                vault.readBytes(entry)?.let { bytes ->
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            }
+        }
+    }
+    val bmp = bitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = entry.name,
+            contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
+            modifier = modifier.background(GalleryColors.SurfacePressed)
+        )
+    } else {
+        Box(
+            modifier.background(GalleryColors.SurfacePressed),
+            contentAlignment = Alignment.Center
+        ) {
+            BasicText(
+                if (entry.isVideo) "▶ Video" else "🔒",
+                style = GalleryType.Caption
+            )
+        }
+    }
+}
+
 
 // ---------------------------------------------------------------------------
 // Image loading (no Coil/Glide yet — keep dependencies minimal for now)
@@ -606,6 +1719,25 @@ private fun shareItem(context: Context, item: MediaItem) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = item.mimeType.ifBlank { if (item.isVideo) "video/*" else "image/*" }
         putExtra(Intent.EXTRA_STREAM, item.uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, "Share"))
+}
+
+fun shareItems(context: Context, items: List<MediaItem>) {
+    if (items.isEmpty()) return
+    if (items.size == 1) {
+        shareItem(context, items.first())
+        return
+    }
+    val uris = ArrayList(items.map { it.uri })
+    val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = when {
+            items.all { !it.isVideo } -> "image/*"
+            items.all { it.isVideo } -> "video/*"
+            else -> "*/*"
+        }
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(intent, "Share"))

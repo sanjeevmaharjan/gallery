@@ -13,8 +13,8 @@ Masonry first, folders a floating tab away. Fast. Offline. Yours.
   `GalleryTheme.kt`. If a Material import ever sneaks in, that's a bug.
 - **Masonry first, folders a floating tab away.** The home screen is a masonry of
   everything in ascending date order (oldest top, newest bottom, scroll up
-  for older); your real folders (Camera, Screenshots, WhatsApp, …) are one
-  labeled button away.
+  for older). Photos / Folders / Favorites / Vault is a small floating pill
+  overlaid at the bottom — no header line eating photo space.
 - **Visible controls.** Actions are labeled buttons in a bottom bar
   (Share / Favorite / Info / Delete), not mystery icons buried in overflow
   menus or long-presses.
@@ -23,16 +23,41 @@ Masonry first, folders a floating tab away. Fast. Offline. Yours.
 - **Fast and local.** MediaStore queries + downscaled thumbnails, nothing
   phoning home, no background AI indexing.
 
-## What works today (v0.1.0 skeleton)
+## What works today (v0.2.0)
 
-- Permission flow (Android 13+ granular media permissions, legacy fallback)
-- Masonry home screen (all photos/videos, ascending date, newest at bottom)
-- Folder grid with cover thumbnails and item counts
-- Photo/video grid per folder, with video duration badges
-- Full-screen viewer: swipe between items, pinch to zoom and pan
-- Visible bottom action bar: Share (works), Info panel (name, folder, date,
-  type, size, duration), Favorite and Delete are placeholders for now
-- Unit tests for the folder-grouping logic
+- Permission flow (Android 13+ granular media permissions, limited-access
+  "selected photos" on Android 14+, legacy fallback)
+- Masonry home screen (all photos/videos, ascending date, newest at bottom,
+  scroll up for older), floating Photos/Folders/Favorites/Vault tab pill
+- Folder grid with cover thumbnails and item counts; photo/video grid per folder
+- Full-screen viewer: swipe, pinch to zoom and pan, video playback with
+  labeled Play/Pause and ±10s controls
+- Visible labeled action bar (scrollable, nothing in a hidden menu):
+  Share, Favorite, Info (incl. EXIF camera/ISO/aperture/exposure/focal
+  length/date; GPS only if Android exposes it), Edit, Rename, Move, Copy,
+  Vault, Slideshow, Delete
+- Favorites: persisted locally, own tab
+- Delete with trash: Android 11+ system trash consent, Undo restores;
+  pre-Android-11 falls back to direct delete
+- Multi-select: long-press in masonry/folder grid, then Share / Favorite /
+  Move / Copy / Vault / Delete many at once
+- Move/copy between folders (existing folders or a new one under Pictures/),
+  rename — with system write consent on Android 11+ where required
+- Search (name/folder) and sort (date both ways, name, size) from the
+  floating "Search / Sort" button; hide folders (e.g. Screenshots, chat
+  apps) from the same panel
+- Private vault: PIN-gated, copies encrypted with AES-256-GCM using an
+  AndroidKeyStore key, stored in app-private storage; restore or delete
+  from inside the vault. Adding to the vault does not auto-delete the
+  original — delete it yourself if you want it only in the vault.
+  Biometric unlock is not implemented yet (PIN only).
+- Basic editor: rotate 90°, straighten ±15°, center-crop presets
+  (Full/Square/4:3/3:4/16:9), saves a copy to Pictures/GalleryEdited.
+  No free-form crop handles or filters yet.
+- Slideshow: 3s auto-advance, Pause/Play, Prev/Next
+- Adaptive launcher icon (vector masonry tiles)
+- Unit tests for folder grouping, sorting, search, selection, favorites,
+  hidden folders, rename validation, slideshow, and crop math
 
 ## Building
 
@@ -57,19 +82,45 @@ the folder under `app/src/main/java/`) if you want something else.
 
 ## Roadmap
 
-- [ ] Favorites (persist locally, favorites folder)
-- [ ] Delete with trash (MediaStore trash flow, undo)
-- [ ] Video playback in the viewer
-- [ ] EXIF info (camera, ISO, aperture, location) in the info panel
-- [ ] Multi-select (share/delete/move many at once)
-- [ ] Move/copy between folders, rename
-- [ ] Search and sort options (date, name, size)
-- [ ] Hide folders / exclude screenshots & chat-app folders
-- [ ] Private vault (PIN/biometric, encrypted)
-- [ ] Basic editor (crop, rotate, straighten)
-- [ ] Slideshow
-- [ ] App icon (currently none set — add `mipmap` launcher icons)
-- [ ] Release signing + signed APK/AAB in CI
+Done in v0.2.0: favorites, trash delete with undo, video playback, EXIF
+info, multi-select, move/copy/rename, search + sort, hide folders, PIN
+vault (encrypted), basic editor (rotate/straighten/center-crop presets),
+slideshow, app icon, release-signing config (see below).
+
+Still open:
+
+- [ ] Biometric vault unlock (PIN only today)
+- [ ] Free-form crop handles and filters in the editor
+- [ ] Signed release APK/AAB published from CI (needs your keystore +
+      secrets and a workflow update — see "Release signing")
+- [ ] Thumbnail caching / faster full-size loading (no image library yet)
+
+## Release signing
+
+No key material is committed. The release signing config reads, in order,
+environment variables or a gitignored `keystore.properties` at the repo root:
+
+```
+GALLERY_KEYSTORE_PATH=/path/to/gallery.jks
+GALLERY_KEYSTORE_PASSWORD=…
+GALLERY_KEY_ALIAS=…
+GALLERY_KEY_PASSWORD=…
+```
+
+Create a keystore once (keep it backed up — losing it means you cannot
+update an installed release build):
+
+```sh
+keytool -genkeypair -v -keystore gallery.jks -alias gallery \
+  -keyalg RSA -keysize 2048 -validity 10000
+```
+
+For CI, add repo secrets `GALLERY_KEYSTORE_BASE64` (base64 of the .jks),
+`GALLERY_KEYSTORE_PASSWORD`, `GALLERY_KEY_ALIAS`, `GALLERY_KEY_PASSWORD`,
+and extend `.github/workflows/android.yml` with a release job (exact YAML
+was included in the roadmap-features PR description). Until then CI builds
+the debug APK only, and `./gradlew assembleRelease` produces an unsigned
+release APK locally.
 
 ## Tech
 
@@ -77,7 +128,7 @@ the folder under `app/src/main/java/`) if you want something else.
 - Jetpack Compose (foundation + ui only, BOM 2024.12.01)
 - compileSdk / targetSdk 35, minSdk 26
 - Single module (`:app`), no image-loading library yet (thumbnails via
-  `ContentResolver.loadThumbnail`)
+  `ContentResolver.loadThumbnail`); `androidx.exifinterface` for EXIF
 
 ## License
 
