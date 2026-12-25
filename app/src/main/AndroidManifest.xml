@@ -11,8 +11,8 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <!-- Lets EXIF GPS show in the info panel; without it Android redacts
-         location. Not requested at runtime yet, so GPS may stay hidden. -->
+    <!-- Lets EXIF GPS show (info panel + offline map); without it Android
+         redacts location. Requested contextually when opening the map. -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
     <!-- No INTERNET permission on purpose: this gallery is fully offline. -->

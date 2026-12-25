@@ -200,6 +200,21 @@ object MediaActions {
         return ok
     }
 
+    /**
+     * GPS coordinates from EXIF, or null when absent/redacted. Android
+     * redacts location unless ACCESS_MEDIA_LOCATION is granted.
+     */
+    fun readLatLong(context: Context, item: MediaItem): GeoPoint? {
+        if (item.isVideo) return null
+        return runCatching {
+            context.contentResolver.openInputStream(item.uri)?.use { input ->
+                ExifInterface(input).latLong?.let { (lat, lon) ->
+                    GeoPoint(lat, lon)
+                }
+            }
+        }.getOrNull()
+    }
+
     /** EXIF summary lines for the info panel; empty when unavailable. */
     fun readExifLines(context: Context, item: MediaItem): List<String> {
         if (item.isVideo) return emptyList()

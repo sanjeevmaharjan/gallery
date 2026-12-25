@@ -45,7 +45,8 @@ data class GallerySettings(
     val videoAutoplay: Boolean = false,
     val showVideoBadges: Boolean = true,
     val thumbnailCacheMb: Int = 250,
-    val secondaryTab: SecondaryTabOption = SecondaryTabOption.FOLDERS
+    val secondaryTab: SecondaryTabOption = SecondaryTabOption.FOLDERS,
+    val autoHideViewerChrome: Boolean = true
 ) {
     fun toMap(): Map<String, String> = mapOf(
         KEY_ICON_SIZE to iconSize.name,
@@ -57,7 +58,8 @@ data class GallerySettings(
         KEY_VIDEO_AUTOPLAY to videoAutoplay.toString(),
         KEY_VIDEO_BADGES to showVideoBadges.toString(),
         KEY_CACHE_MB to thumbnailCacheMb.toString(),
-        KEY_SECONDARY_TAB to secondaryTab.name
+        KEY_SECONDARY_TAB to secondaryTab.name,
+        KEY_AUTO_HIDE_CHROME to autoHideViewerChrome.toString()
     )
 
     companion object {
@@ -71,11 +73,13 @@ data class GallerySettings(
         const val KEY_VIDEO_BADGES = "settings_show_video_badges"
         const val KEY_CACHE_MB = "settings_thumbnail_cache_mb"
         const val KEY_SECONDARY_TAB = "settings_secondary_tab"
+        const val KEY_AUTO_HIDE_CHROME = "settings_auto_hide_viewer_chrome"
 
         val ALL_KEYS = listOf(
             KEY_ICON_SIZE, KEY_SHOW_LABELS, KEY_GRID_DENSITY, KEY_DEFAULT_SORT,
             KEY_SLIDESHOW_SECONDS, KEY_CONFIRM_DELETE, KEY_VIDEO_AUTOPLAY,
-            KEY_VIDEO_BADGES, KEY_CACHE_MB, KEY_SECONDARY_TAB
+            KEY_VIDEO_BADGES, KEY_CACHE_MB, KEY_SECONDARY_TAB,
+            KEY_AUTO_HIDE_CHROME
         )
 
         /** Allowed discrete choices, shared by UI and validation. */
@@ -109,7 +113,9 @@ data class GallerySettings(
                     ?: defaults.thumbnailCacheMb,
                 secondaryTab = enumOrDefault(
                     map[KEY_SECONDARY_TAB], defaults.secondaryTab
-                )
+                ),
+                autoHideViewerChrome = map[KEY_AUTO_HIDE_CHROME]
+                    ?.toBooleanStrictOrNull() ?: defaults.autoHideViewerChrome
             )
         }
 

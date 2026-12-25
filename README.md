@@ -48,7 +48,10 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   under a compact switcher header; Favorites/Vault nest the same way.
   Scroll position is kept per screen (and per folder, and when returning
   from the viewer). Back: folder grid to Folders, Trash/Settings to More,
-  tabs to Photos.
+  tabs to Photos. The tab pill (and search button) hide while you scroll
+  through pics and slide back on a small reverse scroll — no need to
+  scroll to an end; they always show in selection mode and on
+  More/Trash/Settings.
 - Fast-scroll bar on the right edge of the grids: invisible when idle,
   fades in while scrolling, drag the thumb (or tap the track) to jump.
   The bubble label follows the sort — month/year when sorted by date,
@@ -56,18 +59,25 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   the default date sort the thumb sits at the bottom for the newest
   photos; drag it up to go back in time.
 - Folder grid with cover thumbnails and item counts; photo/video grid per folder
-- Full-screen viewer: swipe left/right for prev/next (also on video
-  pages), pinch to zoom and pan while zoomed, double-tap to toggle zoom,
-  video playback with labeled Play/Pause and ±10s controls. Distraction-
-  free gestures, nothing permanent on screen: swipe up or long-press for
-  file info / nerd stats (EXIF, dimensions, exact size, path, ids),
-  swipe down to hide info or — if info is hidden — close back to the
-  grid, tap to hide/show the top and bottom bars. A one-line gesture
-  hint shows briefly when the viewer opens.
-- Visible labeled action bar (scrollable, nothing in a hidden menu):
-  Share, Favorite, Info (incl. EXIF camera/ISO/aperture/exposure/focal
-  length/date; GPS only if Android exposes it), Edit, Rename, Move, Copy,
-  Vault, Slideshow, Delete
+- Immersive viewer: the photo fills the whole screen edge-to-edge,
+  behind the system bars. Title/counter/back and the action tools are
+  transparent gradient overlays floating over the photo, never lines of
+  their own. Tap the photo to hide/show everything (tap dismisses the
+  info panel first), or tap the eye button once to hide title, tools,
+  hint, info, and the system bars (edge swipe reveals them transiently);
+  tap again to bring chrome back. Controls also auto-hide after a few
+  idle seconds (Settings > Auto-hide viewer controls, on by default).
+  Swipe left/right for prev/next (also on video pages), pinch to zoom
+  and pan while zoomed, double-tap to toggle zoom, video playback with
+  Play/Pause and ±10s overlay controls that hide with the chrome.
+  Swipe up or long-press for file info / nerd stats (EXIF, dimensions,
+  exact size, path, ids), swipe down to hide info or — if info is
+  hidden — close back to the grid. A one-line gesture hint shows
+  briefly when the viewer opens. Slideshow chrome is the same overlay.
+- Overlay action bar (scrollable, nothing in a hidden menu): Share,
+  Favorite, Info (incl. EXIF camera/ISO/aperture/exposure/focal
+  length/date; GPS only if Android exposes it), Edit, Rename, Move,
+  Copy, Vault, Slideshow, Delete
 - Favorites: persisted locally, a secondary-tab view
 - Delete with trash: Android 11+ system trash consent, Undo restores;
   pre-Android-11 falls back to direct delete
@@ -75,9 +85,12 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   Move / Copy / Vault / Delete many at once
 - Move/copy between folders (existing folders or a new one under Pictures/),
   rename — with system write consent on Android 11+ where required
-- Search (name/folder) and sort (date both ways, name, size) from the
-  floating "Search / Sort" button; hide folders (e.g. Screenshots, chat
-  apps) from the same panel
+- Search (name/folder) and sort (date both ways, name, size) one-handed:
+  a floating search button in the bottom thumb zone (bottom-right above
+  the tab pill, dot when a query is active) opens a bottom-anchored
+  panel — autofocused field just above the keyboard, clear button,
+  result count, sort chips, hide folders (e.g. Screenshots, chat apps);
+  tap outside or Back to dismiss
 - Private vault: PIN-gated, copies encrypted with AES-256-GCM using an
   AndroidKeyStore key, stored in app-private storage; restore or delete
   from inside the vault. Adding to the vault does not auto-delete the
@@ -86,13 +99,24 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
 - Basic editor: rotate 90°, straighten ±15°, center-crop presets
   (Full/Square/4:3/3:4/16:9), saves a copy to Pictures/GalleryEdited.
   No free-form crop handles or filters yet.
+- Map (More, and "View on map" in the viewer info panel when a photo
+  has GPS): offline location view — custom Canvas equirectangular
+  graticule with photo markers/clusters, pinch zoom, pan, tap a cluster
+  for thumbnails, tap a thumbnail to open the viewer, "Open in Maps"
+  hands off via a geo: intent. No tiles are downloaded and the app
+  still has no INTERNET permission; an online tile layer would change
+  that privacy stance, so it is a future explicit opt-in, not added
+  silently. GPS needs the media-location permission (Android redacts
+  EXIF location without it), requested contextually when opening the
+  map with an explanation; denial leaves an explanatory empty state.
 - Trash (More): Android 11+ trashed items with counts, tap to select,
   Restore, Delete forever, Empty trash — all through the system consent
   dialogs. Below Android 11 it explains itself instead of pretending.
 - Settings (More), persisted and applied live: secondary-tab choice, icon size
   (small/medium/large), icon labels on/off (off by default), grid density
   (compact/comfortable/large), video duration badges, default sort,
-  slideshow interval (2/3/5/10s), video autoplay, confirm before delete,
+  slideshow interval (2/3/5/10s), auto-hide viewer controls, video
+  autoplay, confirm before delete,
   thumbnail cache size (100/250/500 MB) with on-disk size + Clear cache,
   About (version, photo/video counts, total size, privacy note), and
   Reset settings to defaults.
@@ -106,8 +130,30 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   hidden folders, rename validation, slideshow, crop math, secondary-tab
   persistence + focused-label logic, fast-scroll
   thumb mapping (incl. the reversed masonry), bubble labels, the viewer
-  swipe map, settings defaults/round-trip, and thumbnail cache
+  swipe map, hide-on-scroll tab bar + viewer tap map, offline map
+  projection/clustering/fit-bounds, settings
+  defaults/round-trip, and thumbnail cache
   key/eviction logic
+
+## Gesture map
+
+- Tabs: swipe left/right on Photos/Secondary/More switches tabs
+  (drags starting on the fast-scroll track are ignored); long-press the
+  secondary tab to choose what it shows. Tab pill hides while scrolling
+  through pics, small reverse scroll brings it back.
+- Masonry: pinch spread = larger thumbnails, pinch in = smaller
+  (steps the persisted grid-density setting); long-press = multi-select;
+  drag the fast-scroll thumb to jump.
+- Viewer: swipe left/right prev/next; swipe up or long-press = info;
+  drag down = close (photo follows your finger and fades; swipe down
+  with info open hides info instead); tap = hide/show chrome (dismisses
+  info first); eye button = hide everything incl. system bars;
+  double-tap = zoom toggle; pinch/pan while zoomed (vertical gestures
+  off while zoomed).
+- Sheets (search/sort, destination picker, secondary chooser): swipe
+  down on the drag handle, tap outside, or Back to dismiss.
+- Search button: tap = search/sort panel; long-press with an active
+  query = clear search.
 
 ## Building
 

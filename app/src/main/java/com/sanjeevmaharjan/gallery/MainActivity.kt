@@ -28,12 +28,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge-to-edge: photo fills behind the system bars in the
+        // immersive viewer; screens pad content with insets helpers.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             GalleryTheme {
                 GalleryRoot()
