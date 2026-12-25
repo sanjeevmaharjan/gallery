@@ -21,6 +21,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -403,9 +404,62 @@ fun GalleryApp(
                 }
             }
         }
+        // Swipe left/right switches tabs (Photos <-> Secondary <-> More).
+        // Horizontal-only detector with a threshold, so vertical grid
+        // scrolling wins; drags starting on the fast-scroll track (right
+        // edge) are ignored; viewer/editor/slideshow have no tabs and
+        // keep their own horizontal gestures.
+        val tabForSwipe = when (screen) {
+            is Screen.Photos -> "Photos"
+            is Screen.Folders, is Screen.Favorites, is Screen.Vault ->
+                "Secondary"
+            is Screen.More -> "More"
+            else -> null
+        }
         Box(
             Modifier.fillMaxSize()
                 .nestedScroll(tabScrollConnection)
+                .then(
+                    if (tabForSwipe != null && selection.isEmpty()) {
+                        Modifier.pointerInput(tabForSwipe) {
+                            var totalDragX = 0f
+                            var ignored = false
+                            val thresholdPx = 72.dp.toPx()
+                            val scrollbarZonePx = 56.dp.toPx()
+                            detectHorizontalDragGestures(
+                                onDragStart = { start ->
+                                    totalDragX = 0f
+                                    ignored =
+                                        start.x > size.width - scrollbarZonePx
+                                },
+                                onDragEnd = {
+                                    if (!ignored) {
+                                        val target = nextTabOnSwipe(
+                                            tabForSwipe, totalDragX,
+                                            thresholdPx
+                                        )
+                                        if (target != tabForSwipe) {
+                                            screen = when (target) {
+                                                "Secondary" -> secondaryScreen(
+                                                    settings.secondaryTab
+                                                )
+                                                "More" -> Screen.More
+                                                else -> Screen.Photos
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragCancel = { totalDragX = 0f },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    if (!ignored) {
+                                        change.consume()
+                                        totalDragX += dragAmount
+                                    }
+                                }
+                            )
+                        }
+                    } else Modifier
+                )
                 .graphicsLayer(
                     alpha = entryAlpha, translationY = entryOffset
                 )
@@ -423,6 +477,9 @@ fun GalleryApp(
                 onToggleSelect = { selection = toggleSelection(selection, it.key()) },
                 onOpen = { index ->
                     screen = Screen.Viewer(visibleItems, index, back = Screen.Photos)
+                },
+                onDensityChange = {
+                    updateSettings(settings.copy(gridDensity = it))
                 }
             )
 
@@ -448,6 +505,9 @@ fun GalleryApp(
                             screen = Screen.Viewer(
                                 favoriteItems, index, back = Screen.Favorites
                             )
+                        },
+                        onDensityChange = {
+                            updateSettings(settings.copy(gridDensity = it))
                         }
                     )
                 }
@@ -629,9 +689,14 @@ fun GalleryApp(
                         Modifier.align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 72.dp)
                     ) {
-                        SearchFab(queryActive = query.isNotBlank()) {
-                            showTools = true
-                        }
+                        SearchFab(
+                            queryActive = query.isNotBlank(),
+                            onClick = { showTools = true },
+                            onLongClick = {
+                                query = ""
+                                showNotice("Search cleared")
+                            }
+                        )
                     }
                 }
             }
@@ -808,6 +873,7 @@ fun GalleryApp(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    SheetDragHandle(onDismiss = { showSecondaryChooser = false })
                     BasicText("Secondary tab shows", style = GalleryType.Title)
                     SecondaryTabOption.entries.forEach { option ->
                         ActionButton(
@@ -1074,8 +1140,13 @@ private fun FloatingTabs(
  * track which ends higher). A dot marks an active query. Hides/shows
  * together with the tab pill on scroll.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SearchFab(queryActive: Boolean, onClick: () -> Unit) {
+private fun SearchFab(
+    queryActive: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {}
+) {
     val settings = LocalGallerySettings.current
     Box(
         modifier = Modifier
@@ -1083,7 +1154,10 @@ private fun SearchFab(queryActive: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(999.dp))
             .background(Color.Black.copy(alpha = 0.78f))
             .semantics { contentDescription = "Search and sort" }
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = if (queryActive) onLongClick else null
+            ),
         contentAlignment = Alignment.Center
     ) {
         GalleryIcon(
@@ -1385,11 +1459,25 @@ private fun MasonryScreen(
     emptyText: String,
     topInset: Boolean = true,
     onToggleSelect: (MediaItem) -> Unit,
-    onOpen: (Int) -> Unit
+    onOpen: (Int) -> Unit,
+    onDensityChange: (GridDensityOption) -> Unit = {}
 ) {
+    val densitySettings = LocalGallerySettings.current
+    var pinchZoom by remember { mutableFloatStateOf(1f) }
+    val pinchState = rememberTransformableState { zoomChange, _, _ ->
+        pinchZoom *= zoomChange
+        val next = nextGridDensity(densitySettings.gridDensity, pinchZoom)
+        if (next != densitySettings.gridDensity) {
+            onDensityChange(next)
+            pinchZoom = 1f
+        }
+    }
     Box(
-        if (topInset) Modifier.fillMaxSize().topBarInsets()
-        else Modifier.fillMaxSize()
+        (if (topInset) Modifier.fillMaxSize().topBarInsets()
+        else Modifier.fillMaxSize())
+            // Pinch spreads/shrinks thumbnails (persisted density).
+            // canPan=false: single-finger drags still scroll the grid.
+            .transformable(state = pinchState, canPan = { false })
     ) {
         if (!loading && items.isEmpty()) {
             EmptyMessage(emptyText)
@@ -1966,8 +2054,9 @@ private fun InfoPanel(item: MediaItem, modifier: Modifier = Modifier) {
             BasicText(line, style = GalleryType.Caption)
         }
         BasicText(
-            "Gestures: swipe left/right prev/next · swipe up info · swipe down " +
-                "hide/close · long-press info · tap chrome · double-tap zoom",
+            "Gestures: swipe left/right prev/next · swipe up info · drag " +
+                "down close · long-press info · tap chrome · eye button " +
+                "hide all · double-tap zoom · pinch zoom/pan",
             style = GalleryType.Caption.copy(color = GalleryColors.Accent)
         )
     }
@@ -1995,6 +2084,8 @@ private fun ZoomableImage(
     val bitmap by rememberBitmap(item, maxDimension = 2048)
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    // Drag-down-to-close follows the finger and fades the photo.
+    var dragDownY by remember(item.id) { mutableFloatStateOf(0f) }
 
     // Only the visible page controls pager scrolling (adjacent pages are
     // composed too and would otherwise report their unzoomed state).
@@ -2031,11 +2122,18 @@ private fun ZoomableImage(
                         val thresholdPx = 72.dp.toPx()
                         detectVerticalDragGestures(
                             onDragStart = { totalDragY = 0f },
-                            onDragEnd = { onVerticalSwipe(totalDragY, thresholdPx) },
-                            onDragCancel = { totalDragY = 0f },
+                            onDragEnd = {
+                                dragDownY = 0f
+                                onVerticalSwipe(totalDragY, thresholdPx)
+                            },
+                            onDragCancel = {
+                                totalDragY = 0f
+                                dragDownY = 0f
+                            },
                             onVerticalDrag = { change, dragAmount ->
                                 change.consume()
                                 totalDragY += dragAmount
+                                dragDownY = totalDragY.coerceAtLeast(0f)
                             }
                         )
                     }
@@ -2055,7 +2153,8 @@ private fun ZoomableImage(
                         scaleX = scale,
                         scaleY = scale,
                         translationX = offset.x,
-                        translationY = offset.y
+                        translationY = offset.y + dragDownY,
+                        alpha = 1f - (dragDownY / 900f).coerceIn(0f, 0.45f)
                     )
             )
         } else {
@@ -2140,6 +2239,37 @@ private fun LabeledTextField(
     }
 }
 
+
+/** Sheet drag handle: swipe down past a threshold to dismiss the sheet. */
+@Composable
+private fun SheetDragHandle(onDismiss: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().height(28.dp)
+            .pointerInput(Unit) {
+                var totalDragY = 0f
+                val thresholdPx = 56.dp.toPx()
+                detectVerticalDragGestures(
+                    onDragStart = { totalDragY = 0f },
+                    onDragEnd = {
+                        if (totalDragY >= thresholdPx) onDismiss()
+                    },
+                    onDragCancel = { totalDragY = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        totalDragY += dragAmount
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier.width(44.dp).height(5.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(GalleryColors.TextSecondary.copy(alpha = 0.6f))
+        )
+    }
+}
+
 @Composable
 private fun ToolsPanel(
     query: String,
@@ -2178,6 +2308,7 @@ private fun ToolsPanel(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            SheetDragHandle(onDismiss = onClose)
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2299,6 +2430,7 @@ private fun DestinationPicker(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            SheetDragHandle(onDismiss = onCancel)
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

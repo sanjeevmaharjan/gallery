@@ -268,3 +268,47 @@ fun viewerTapAction(chromeVisible: Boolean, infoVisible: Boolean): ViewerTapActi
         chromeVisible -> ViewerTapAction.HIDE_CHROME
         else -> ViewerTapAction.SHOW_CHROME
     }
+
+// ---------------------------------------------------------------------------
+// App-wide gestures (pure mapping logic)
+//
+// Tab swipe: on Photos/Secondary/More, swipe left = next tab, swipe right
+// = previous tab (order Photos -> Secondary -> More), past a threshold.
+// Pinch in masonry: spread (zoom > 1) = larger thumbnails, pinch in =
+// smaller, stepping through the persisted grid-density setting.
+// ---------------------------------------------------------------------------
+
+fun nextTabOnSwipe(
+    currentTab: String,
+    totalDragXPx: Float,
+    thresholdPx: Float
+): String {
+    val order = listOf("Photos", "Secondary", "More")
+    val index = order.indexOf(currentTab)
+    if (index < 0 || thresholdPx <= 0f) return currentTab
+    return when {
+        totalDragXPx <= -thresholdPx ->
+            order[(index + 1).coerceAtMost(order.lastIndex)]
+        totalDragXPx >= thresholdPx ->
+            order[(index - 1).coerceAtLeast(0)]
+        else -> currentTab
+    }
+}
+
+/** Density step for a pinch: spread grows thumbs, pinch shrinks them. */
+fun nextGridDensity(
+    current: GridDensityOption,
+    accumulatedZoom: Float
+): GridDensityOption = when {
+    accumulatedZoom >= 1.25f -> when (current) {
+        GridDensityOption.COMPACT -> GridDensityOption.COMFORTABLE
+        GridDensityOption.COMFORTABLE -> GridDensityOption.LARGE
+        GridDensityOption.LARGE -> GridDensityOption.LARGE
+    }
+    accumulatedZoom <= 0.8f -> when (current) {
+        GridDensityOption.LARGE -> GridDensityOption.COMFORTABLE
+        GridDensityOption.COMFORTABLE -> GridDensityOption.COMPACT
+        GridDensityOption.COMPACT -> GridDensityOption.COMPACT
+    }
+    else -> current
+}

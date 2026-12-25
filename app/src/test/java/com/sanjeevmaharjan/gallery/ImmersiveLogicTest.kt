@@ -83,3 +83,45 @@ class ImmersiveLogicTest {
         )
     }
 }
+
+class GestureLogicTest {
+
+    @Test
+    fun `tab swipe left goes next, right goes previous, clamped`() {
+        assertEquals("Secondary", nextTabOnSwipe("Photos", -100f, 72f))
+        assertEquals("More", nextTabOnSwipe("Secondary", -100f, 72f))
+        assertEquals("More", nextTabOnSwipe("More", -100f, 72f))
+        assertEquals("Secondary", nextTabOnSwipe("More", 100f, 72f))
+        assertEquals("Photos", nextTabOnSwipe("Secondary", 100f, 72f))
+        assertEquals("Photos", nextTabOnSwipe("Photos", 100f, 72f))
+        assertEquals("Photos", nextTabOnSwipe("Photos", -50f, 72f))
+    }
+
+    @Test
+    fun `pinch spread grows thumbnails, pinch in shrinks, clamped`() {
+        assertEquals(
+            GridDensityOption.COMFORTABLE,
+            nextGridDensity(GridDensityOption.COMPACT, 1.3f)
+        )
+        assertEquals(
+            GridDensityOption.LARGE,
+            nextGridDensity(GridDensityOption.COMFORTABLE, 1.3f)
+        )
+        assertEquals(
+            GridDensityOption.LARGE,
+            nextGridDensity(GridDensityOption.LARGE, 2f)
+        )
+        assertEquals(
+            GridDensityOption.COMFORTABLE,
+            nextGridDensity(GridDensityOption.LARGE, 0.7f)
+        )
+        assertEquals(
+            GridDensityOption.COMPACT,
+            nextGridDensity(GridDensityOption.COMPACT, 0.5f)
+        )
+        assertEquals(
+            GridDensityOption.COMFORTABLE,
+            nextGridDensity(GridDensityOption.COMFORTABLE, 1.1f)
+        )
+    }
+}

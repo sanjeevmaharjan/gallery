@@ -124,6 +124,26 @@ Photos first, a configurable second tab, the rest in More. Fast. Offline. Yours.
   defaults/round-trip, and thumbnail cache
   key/eviction logic
 
+## Gesture map
+
+- Tabs: swipe left/right on Photos/Secondary/More switches tabs
+  (drags starting on the fast-scroll track are ignored); long-press the
+  secondary tab to choose what it shows. Tab pill hides while scrolling
+  through pics, small reverse scroll brings it back.
+- Masonry: pinch spread = larger thumbnails, pinch in = smaller
+  (steps the persisted grid-density setting); long-press = multi-select;
+  drag the fast-scroll thumb to jump.
+- Viewer: swipe left/right prev/next; swipe up or long-press = info;
+  drag down = close (photo follows your finger and fades; swipe down
+  with info open hides info instead); tap = hide/show chrome (dismisses
+  info first); eye button = hide everything incl. system bars;
+  double-tap = zoom toggle; pinch/pan while zoomed (vertical gestures
+  off while zoomed).
+- Sheets (search/sort, destination picker, secondary chooser): swipe
+  down on the drag handle, tap outside, or Back to dismiss.
+- Search button: tap = search/sort panel; long-press with an active
+  query = clear search.
+
 ## Building
 
 Requirements: JDK 17, Android SDK 35.
