@@ -38,7 +38,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -70,6 +72,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -77,6 +80,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -398,10 +402,10 @@ fun GalleryApp(
             }
             if (tab == "Photos" || tab == "Favorites") {
                 Box(
-                    Modifier.fillMaxSize().statusBarsPadding().padding(12.dp),
+                    Modifier.fillMaxSize().topBarInsets().padding(12.dp),
                     contentAlignment = Alignment.TopEnd
                 ) {
-                    ActionButton("Search / Sort") { showTools = true }
+                    ActionButton("Search / Sort", iconRes = R.drawable.ic_search) { showTools = true }
                 }
             }
         }
@@ -519,7 +523,7 @@ fun GalleryApp(
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .statusBarsPadding()
+                    .topBarInsets()
                     .padding(16.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(GalleryColors.SurfacePressed)
@@ -529,7 +533,7 @@ fun GalleryApp(
             ) {
                 BasicText(text, style = GalleryType.Body)
                 if (undoTrashItems.isNotEmpty()) {
-                    ActionButton("Undo") {
+                    ActionButton("Undo", iconRes = R.drawable.ic_undo) {
                         val items = undoTrashItems
                         notice = null
                         requestTrash(items, restore = true)
@@ -544,6 +548,56 @@ fun GalleryApp(
                 }
             }
         }
+    }
+}
+
+
+/**
+ * Edge-to-edge insets (targetSdk 35): use these helpers on every screen so
+ * no title bar ever sits under the status bar and no bottom bar under the
+ * gesture/navigation bar. Backgrounds may extend under the bars; content
+ * must not. Apply AFTER background, BEFORE content padding.
+ */
+fun Modifier.topBarInsets(): Modifier = this.statusBarsPadding()
+fun Modifier.bottomBarInsets(): Modifier = this.navigationBarsPadding()
+fun Modifier.screenInsets(): Modifier = this.safeDrawingPadding()
+
+/**
+ * Lucide icon (vendored vector drawables in res/drawable, ISC/MIT — see
+ * NOTICE). Single icon library for the whole app; no Material icons.
+ * Always paired with a text label in bars/pills; icon-only only for small
+ * badges. Tint follows the label color.
+ */
+@Composable
+fun GalleryIcon(
+    resId: Int,
+    contentDescription: String?,
+    tint: Color = GalleryColors.TextPrimary,
+    size: androidx.compose.ui.unit.Dp = 18.dp
+) {
+    Image(
+        painter = painterResource(resId),
+        contentDescription = contentDescription,
+        colorFilter = ColorFilter.tint(tint),
+        modifier = Modifier.size(size)
+    )
+}
+
+/** Small video badge: play icon + duration, overlaid on thumbnails. */
+@Composable
+private fun VideoBadge(durationMillis: Long, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.55f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        GalleryIcon(R.drawable.ic_play, "Video", tint = Color.White, size = 12.dp)
+        BasicText(
+            formatDuration(durationMillis),
+            style = GalleryType.Caption.copy(color = Color.White)
+        )
     }
 }
 
@@ -563,14 +617,12 @@ private fun TopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(GalleryColors.Surface)
-            // targetSdk 35 is edge-to-edge: keep content below the status bar
-            // (background still extends under it).
-            .statusBarsPadding()
+            .topBarInsets()
             .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
-            ActionButton(label = "‹ Back", onClick = onBack)
+            ActionButton(label = "Back", iconRes = R.drawable.ic_chevron_left, onClick = onBack)
             Spacer(Modifier.size(8.dp))
         }
         Column(Modifier.weight(1f)) {
@@ -583,20 +635,26 @@ private fun TopBar(
     }
 }
 
-/** A clearly visible, labeled button. Labels, not mystery icons. */
+/** A clearly visible, labeled button: Lucide icon + label, never icon-only. */
 @Composable
 private fun ActionButton(
     label: String,
     color: Color = GalleryColors.TextPrimary,
+    iconRes: Int? = null,
     onClick: () -> Unit
 ) {
-    Box(
+    Row(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(GalleryColors.SurfacePressed)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
+        if (iconRes != null) {
+            GalleryIcon(iconRes, contentDescription = null, tint = color)
+        }
         BasicText(label, style = GalleryType.Button.copy(color = color))
     }
 }
@@ -612,7 +670,7 @@ private fun FloatingTabs(selected: String, onSelect: (String) -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .navigationBarsPadding()
+            .bottomBarInsets()
             .padding(bottom = 14.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -624,28 +682,40 @@ private fun FloatingTabs(selected: String, onSelect: (String) -> Unit) {
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            listOf("Photos", "Folders", "Favorites", "Vault").forEach { label ->
-                TabPill(label, selected = label == selected) { onSelect(label) }
+            listOf(
+                "Photos" to R.drawable.ic_image,
+                "Folders" to R.drawable.ic_folder,
+                "Favorites" to R.drawable.ic_heart,
+                "Vault" to R.drawable.ic_lock
+            ).forEach { (label, iconRes) ->
+                TabPill(label, iconRes, selected = label == selected) {
+                    onSelect(label)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
+private fun TabPill(
+    label: String,
+    iconRes: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val contentColor =
+        if (selected) GalleryColors.Background else GalleryColors.TextPrimary
+    Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(if (selected) GalleryColors.Accent else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        BasicText(
-            label,
-            style = GalleryType.Button.copy(
-                color = if (selected) GalleryColors.Background else GalleryColors.TextPrimary
-            )
-        )
+        GalleryIcon(iconRes, contentDescription = null, tint = contentColor, size = 16.dp)
+        BasicText(label, style = GalleryType.Button.copy(color = contentColor))
     }
 }
 
@@ -658,14 +728,17 @@ private fun SelectionBadge() {
             .padding(6.dp),
         contentAlignment = Alignment.TopEnd
     ) {
-        BasicText(
-            "✓",
-            style = GalleryType.Title.copy(color = Color.White),
-            modifier = Modifier
+        Box(
+            Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .background(GalleryColors.Accent)
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        )
+                .padding(5.dp)
+        ) {
+            GalleryIcon(
+                R.drawable.ic_check, "Selected",
+                tint = GalleryColors.Background, size = 16.dp
+            )
+        }
     }
 }
 
@@ -795,7 +868,7 @@ private fun MasonryScreen(
     onToggleSelect: (MediaItem) -> Unit,
     onOpen: (Int) -> Unit
 ) {
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+    Box(Modifier.fillMaxSize().topBarInsets()) {
         if (!loading && items.isEmpty()) {
             EmptyMessage(emptyText)
         } else {
@@ -834,13 +907,9 @@ private fun MasonryScreen(
                             SelectionBadge()
                         }
                         if (item.isVideo) {
-                            BasicText(
-                                "▶ ${formatDuration(item.durationMillis)}",
-                                style = GalleryType.Caption.copy(color = Color.White),
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .background(Color.Black.copy(alpha = 0.55f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            VideoBadge(
+                                item.durationMillis,
+                                modifier = Modifier.align(Alignment.BottomStart)
                             )
                         }
                     }
@@ -891,7 +960,7 @@ private fun FolderListScreen(
     gridState: LazyGridState,
     onOpen: (MediaFolder) -> Unit
 ) {
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+    Box(Modifier.fillMaxSize().topBarInsets()) {
         if (!loading && folders.isEmpty()) {
             EmptyMessage("No photos or videos found on this device.")
         } else {
@@ -919,12 +988,21 @@ private fun FolderListScreen(
                                 .clip(RoundedCornerShape(10.dp))
                         )
                         Spacer(Modifier.height(8.dp))
-                        BasicText(
-                            folder.name,
-                            style = GalleryType.Body,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GalleryIcon(
+                                R.drawable.ic_folder, contentDescription = null,
+                                tint = GalleryColors.Accent, size = 16.dp
+                            )
+                            BasicText(
+                                folder.name,
+                                style = GalleryType.Body,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         BasicText("${folder.count} items", style = GalleryType.Caption)
                     }
                 }
@@ -972,7 +1050,7 @@ private fun PhotoGridScreen(
 ) {
     Column(Modifier.fillMaxSize()) {
         TopBar(title = folder.name, subtitle = "${folder.count} items", onBack = onBack)
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().bottomBarInsets()) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
             state = gridState,
@@ -1000,13 +1078,9 @@ private fun PhotoGridScreen(
                         SelectionBadge()
                     }
                     if (item.isVideo) {
-                        BasicText(
-                            "▶ ${formatDuration(item.durationMillis)}",
-                            style = GalleryType.Caption.copy(color = Color.White),
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .background(Color.Black.copy(alpha = 0.55f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        VideoBadge(
+                            item.durationMillis,
+                            modifier = Modifier.align(Alignment.BottomStart)
                         )
                     }
                 }
@@ -1128,7 +1202,7 @@ private fun ViewerScreen(
             }
             if (showGestureHint && !showInfo) {
                 BasicText(
-                    "‹ swipe ›  ·  swipe up for info  ·  swipe down to close",
+                    "Swipe left/right · swipe up for info · swipe down to close",
                     style = GalleryType.Caption.copy(color = Color.White),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1147,27 +1221,34 @@ private fun ViewerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(GalleryColors.Surface)
-                .navigationBarsPadding()
+                .bottomBarInsets()
                 .horizontalScroll(rememberScrollState())
                 .padding(10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ActionButton("Share") { shareItem(context, current) }
+            ActionButton("Share", iconRes = R.drawable.ic_share) { shareItem(context, current) }
             ActionButton(
-                if (current.key() in favorites) "★ Favorite" else "☆ Favorite"
+                "Favorite",
+                color = if (current.key() in favorites) {
+                    GalleryColors.Accent
+                } else GalleryColors.TextPrimary,
+                iconRes = R.drawable.ic_heart
             ) { onToggleFavorite(current) }
-            ActionButton(if (showInfo) "Hide info" else "Info") {
+            ActionButton(
+                if (showInfo) "Hide info" else "Info",
+                iconRes = R.drawable.ic_info
+            ) {
                 showInfo = !showInfo
             }
             if (!current.isVideo) {
-                ActionButton("Edit") { onEdit(current) }
+                ActionButton("Edit", iconRes = R.drawable.ic_pencil) { onEdit(current) }
             }
-            ActionButton("Rename") { onRename(current) }
-            ActionButton("Move") { onTransfer(TransferMode.MOVE, current) }
-            ActionButton("Copy") { onTransfer(TransferMode.COPY, current) }
-            ActionButton("Vault") { onVault(current) }
-            ActionButton("Slideshow") { onSlideshow() }
-            ActionButton("Delete", color = GalleryColors.Danger) {
+            ActionButton("Rename", iconRes = R.drawable.ic_pencil) { onRename(current) }
+            ActionButton("Move", iconRes = R.drawable.ic_move) { onTransfer(TransferMode.MOVE, current) }
+            ActionButton("Copy", iconRes = R.drawable.ic_copy) { onTransfer(TransferMode.COPY, current) }
+            ActionButton("Vault", iconRes = R.drawable.ic_lock) { onVault(current) }
+            ActionButton("Slideshow", iconRes = R.drawable.ic_slideshow) { onSlideshow() }
+            ActionButton("Delete", color = GalleryColors.Danger, iconRes = R.drawable.ic_trash) {
                 onDelete(current)
             }
         }
@@ -1189,6 +1270,7 @@ private fun InfoPanel(item: MediaItem, modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .background(Color.Black.copy(alpha = 0.75f))
+            .bottomBarInsets()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -1223,7 +1305,7 @@ private fun InfoPanel(item: MediaItem, modifier: Modifier = Modifier) {
             BasicText(line, style = GalleryType.Caption)
         }
         BasicText(
-            "Gestures: swipe ‹ › prev/next · swipe up info · swipe down " +
+            "Gestures: swipe left/right prev/next · swipe up info · swipe down " +
                 "hide/close · long-press info · tap chrome · double-tap zoom",
             style = GalleryType.Caption.copy(color = GalleryColors.Accent)
         )
@@ -1340,7 +1422,7 @@ private fun SelectionBar(
     onDone: () -> Unit
 ) {
     Box(
-        Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 14.dp),
+        Modifier.fillMaxSize().bottomBarInsets().padding(bottom = 14.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Row(
@@ -1353,13 +1435,13 @@ private fun SelectionBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             BasicText("$count selected", style = GalleryType.Button)
-            ActionButton("Share", onClick = onShare)
-            ActionButton("Favorite", onClick = onFavorite)
-            ActionButton("Move", onClick = onMove)
-            ActionButton("Copy", onClick = onCopy)
-            ActionButton("Vault", onClick = onVault)
-            ActionButton("Delete", color = GalleryColors.Danger, onClick = onDelete)
-            ActionButton("Done", onClick = onDone)
+            ActionButton("Share", iconRes = R.drawable.ic_share, onClick = onShare)
+            ActionButton("Favorite", iconRes = R.drawable.ic_heart, onClick = onFavorite)
+            ActionButton("Move", iconRes = R.drawable.ic_move, onClick = onMove)
+            ActionButton("Copy", iconRes = R.drawable.ic_copy, onClick = onCopy)
+            ActionButton("Vault", iconRes = R.drawable.ic_lock, onClick = onVault)
+            ActionButton("Delete", color = GalleryColors.Danger, iconRes = R.drawable.ic_trash, onClick = onDelete)
+            ActionButton("Done", iconRes = R.drawable.ic_check, onClick = onDone)
         }
     }
 }
@@ -1404,7 +1486,8 @@ private fun ToolsPanel(
     onClose: () -> Unit
 ) {
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
+            .topBarInsets(),
         contentAlignment = Alignment.BottomCenter
     ) {
         Column(
@@ -1412,7 +1495,8 @@ private fun ToolsPanel(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                 .background(GalleryColors.Surface)
-                .navigationBarsPadding()
+                .bottomBarInsets()
+                .imePadding()
                 .padding(16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1422,8 +1506,17 @@ private fun ToolsPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BasicText("Search / Sort / Hide", style = GalleryType.Title)
-                ActionButton("Close", onClick = onClose)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GalleryIcon(
+                        R.drawable.ic_sliders, contentDescription = null,
+                        tint = GalleryColors.Accent
+                    )
+                    BasicText("Search / Sort / Hide", style = GalleryType.Title)
+                }
+                ActionButton("Close", iconRes = R.drawable.ic_x, onClick = onClose)
             }
             LabeledTextField(
                 value = query,
@@ -1431,14 +1524,29 @@ private fun ToolsPanel(
                 placeholder = "Search by name or folder…",
                 modifier = Modifier.fillMaxWidth()
             )
-            BasicText("Sort", style = GalleryType.Button)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                GalleryIcon(
+                    R.drawable.ic_sort, contentDescription = null,
+                    tint = GalleryColors.TextPrimary, size = 16.dp
+                )
+                BasicText("Sort", style = GalleryType.Button)
+            }
             SortOption.entries.forEach { option ->
                 ActionButton(
-                    label = (if (option == sort) "● " else "○ ") + option.label,
+                    label = option.label,
+                    color = if (option == sort) {
+                        GalleryColors.Accent
+                    } else GalleryColors.TextPrimary,
+                    iconRes = if (option == sort) {
+                        R.drawable.ic_check
+                    } else R.drawable.ic_circle,
                     onClick = { onSortChange(option) }
                 )
             }
-            ActionButton("Start slideshow", onClick = onSlideshow)
+            ActionButton("Start slideshow", iconRes = R.drawable.ic_slideshow, onClick = onSlideshow)
             BasicText(
                 "Hide folders (excluded from Photos and Folders)",
                 style = GalleryType.Button
@@ -1448,6 +1556,9 @@ private fun ToolsPanel(
                 ActionButton(
                     label = (if (hidden) "Hidden: " else "Shown: ") +
                         "${folder.name} (${folder.count})",
+                    iconRes = if (hidden) {
+                        R.drawable.ic_eye_off
+                    } else R.drawable.ic_eye,
                     onClick = { onToggleHidden(folder.bucketId) }
                 )
             }
@@ -1464,7 +1575,8 @@ private fun DestinationPicker(
 ) {
     var newFolder by remember { mutableStateOf("") }
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
+            .topBarInsets(),
         contentAlignment = Alignment.BottomCenter
     ) {
         Column(
@@ -1472,7 +1584,8 @@ private fun DestinationPicker(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                 .background(GalleryColors.Surface)
-                .navigationBarsPadding()
+                .bottomBarInsets()
+                .imePadding()
                 .padding(16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1483,10 +1596,10 @@ private fun DestinationPicker(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BasicText(title, style = GalleryType.Title)
-                ActionButton("Cancel", onClick = onCancel)
+                ActionButton("Cancel", iconRes = R.drawable.ic_x, onClick = onCancel)
             }
             knownPaths.forEach { path ->
-                ActionButton(path) { onPick(path) }
+                ActionButton(path, iconRes = R.drawable.ic_folder) { onPick(path) }
             }
             LabeledTextField(
                 value = newFolder,
@@ -1494,7 +1607,7 @@ private fun DestinationPicker(
                 placeholder = "New folder name under Pictures/…",
                 modifier = Modifier.fillMaxWidth()
             )
-            ActionButton("Use new folder") {
+            ActionButton("Use new folder", iconRes = R.drawable.ic_folder_plus) {
                 if (newFolder.isNotBlank()) {
                     onPick(destinationRelativePath(newFolder))
                 }
@@ -1513,7 +1626,8 @@ private fun RenameDialog(
         mutableStateOf(item.name.substringBeforeLast('.'))
     }
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
+            .screenInsets().imePadding(),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -1533,8 +1647,8 @@ private fun RenameDialog(
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton("Cancel", onClick = onCancel)
-                ActionButton("Rename") { onConfirm(name) }
+                ActionButton("Cancel", iconRes = R.drawable.ic_x, onClick = onCancel)
+                ActionButton("Rename", iconRes = R.drawable.ic_check) { onConfirm(name) }
             }
         }
     }
@@ -1613,10 +1727,13 @@ private fun VideoPlayer(
                 .padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ActionButton("-10s") {
+            ActionButton("-10s", iconRes = R.drawable.ic_rewind) {
                 videoView?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) }
             }
-            ActionButton(if (playing) "Pause" else "▶ Play") {
+            ActionButton(
+                if (playing) "Pause" else "Play",
+                iconRes = if (playing) R.drawable.ic_pause else R.drawable.ic_play
+            ) {
                 val view = videoView ?: return@ActionButton
                 if (view.isPlaying) {
                     view.pause(); playing = false
@@ -1624,7 +1741,7 @@ private fun VideoPlayer(
                     view.start(); playing = true
                 }
             }
-            ActionButton("+10s") {
+            ActionButton("+10s", iconRes = R.drawable.ic_fast_forward) {
                 videoView?.let { it.seekTo(it.currentPosition + 10_000) }
             }
         }
@@ -1675,18 +1792,21 @@ private fun SlideshowScreen(items: List<MediaItem>, onClose: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(GalleryColors.Surface)
-                .navigationBarsPadding()
+                .bottomBarInsets()
                 .padding(10.dp),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            ActionButton("‹ Prev") {
+            ActionButton("Prev", iconRes = R.drawable.ic_skip_back) {
                 index = if (index == 0) items.lastIndex else index - 1
             }
-            ActionButton(if (playing) "Pause" else "Play") { playing = !playing }
-            ActionButton("Next ›") {
+            ActionButton(
+                if (playing) "Pause" else "Play",
+                iconRes = if (playing) R.drawable.ic_pause else R.drawable.ic_play
+            ) { playing = !playing }
+            ActionButton("Next", iconRes = R.drawable.ic_skip_forward) {
                 index = nextSlideshowIndex(index, items.size)
             }
-            ActionButton("Close", onClick = onClose)
+            ActionButton("Close", iconRes = R.drawable.ic_x, onClick = onClose)
         }
     }
 }
@@ -1741,7 +1861,7 @@ private fun EditorScreen(
             Modifier
                 .fillMaxWidth()
                 .background(GalleryColors.Surface)
-                .navigationBarsPadding()
+                .bottomBarInsets()
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1749,14 +1869,14 @@ private fun EditorScreen(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ActionButton("Rotate 90°") { quarterTurns = (quarterTurns + 1) % 4 }
-                ActionButton("Straighten -1°") {
+                ActionButton("Rotate 90°", iconRes = R.drawable.ic_rotate_cw) { quarterTurns = (quarterTurns + 1) % 4 }
+                ActionButton("Straighten -1°", iconRes = R.drawable.ic_rotate_ccw) {
                     straightenDegrees = (straightenDegrees - 1f).coerceAtLeast(-15f)
                 }
-                ActionButton("Straighten +1°") {
+                ActionButton("Straighten +1°", iconRes = R.drawable.ic_rotate_cw) {
                     straightenDegrees = (straightenDegrees + 1f).coerceAtMost(15f)
                 }
-                ActionButton("Reset") {
+                ActionButton("Reset", iconRes = R.drawable.ic_undo) {
                     quarterTurns = 0; straightenDegrees = 0f; cropAspect = null
                 }
             }
@@ -1764,11 +1884,11 @@ private fun EditorScreen(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ActionButton("Crop: Full") { cropAspect = null }
-                ActionButton("Crop: Square") { cropAspect = 1f }
-                ActionButton("Crop: 4:3") { cropAspect = 4f / 3f }
-                ActionButton("Crop: 3:4") { cropAspect = 3f / 4f }
-                ActionButton("Crop: 16:9") { cropAspect = 16f / 9f }
+                ActionButton("Crop: Full", iconRes = R.drawable.ic_crop) { cropAspect = null }
+                ActionButton("Crop: Square", iconRes = R.drawable.ic_crop) { cropAspect = 1f }
+                ActionButton("Crop: 4:3", iconRes = R.drawable.ic_crop) { cropAspect = 4f / 3f }
+                ActionButton("Crop: 3:4", iconRes = R.drawable.ic_crop) { cropAspect = 3f / 4f }
+                ActionButton("Crop: 16:9", iconRes = R.drawable.ic_crop) { cropAspect = 16f / 9f }
             }
             BasicText(
                 "Straighten: ${straightenDegrees.toInt()}° — saves a copy, " +
@@ -1776,8 +1896,11 @@ private fun EditorScreen(
                 style = GalleryType.Caption
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton("Cancel", onClick = onClose)
-                ActionButton(if (saving) "Saving…" else "Save copy") {
+                ActionButton("Cancel", iconRes = R.drawable.ic_x, onClick = onClose)
+                ActionButton(
+                    if (saving) "Saving…" else "Save copy",
+                    iconRes = R.drawable.ic_save
+                ) {
                     val bmp = bitmap ?: return@ActionButton
                     if (saving) return@ActionButton
                     saving = true
@@ -1847,10 +1970,15 @@ private fun VaultScreen(
 
     if (!unlocked) {
         Column(
-            Modifier.fillMaxSize().statusBarsPadding().padding(32.dp),
+            Modifier.fillMaxSize().screenInsets().imePadding().padding(32.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            GalleryIcon(
+                R.drawable.ic_lock, contentDescription = null,
+                tint = GalleryColors.Accent, size = 40.dp
+            )
+            Spacer(Modifier.height(12.dp))
             BasicText("Private vault", style = GalleryType.Title)
             Spacer(Modifier.height(12.dp))
             BasicText(
@@ -1872,7 +2000,10 @@ private fun VaultScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(16.dp))
-            ActionButton(if (store.hasVaultPin) "Unlock" else "Set PIN and open") {
+            ActionButton(
+                if (store.hasVaultPin) "Unlock" else "Set PIN and open",
+                iconRes = R.drawable.ic_lock_open
+            ) {
                 if (pin.length < 4) {
                     onNotice("PIN must be at least 4 digits")
                 } else if (store.hasVaultPin) {
@@ -1889,7 +2020,7 @@ private fun VaultScreen(
         return
     }
 
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+    Box(Modifier.fillMaxSize().topBarInsets()) {
         if (entries.isEmpty()) {
             EmptyMessage(
                 "Vault is empty. Open a photo and tap Vault, or long-press " +
@@ -1914,7 +2045,7 @@ private fun VaultScreen(
                     ) {
                         VaultThumbnail(vault = vault, entry = entry)
                         BasicText(
-                            if (entry.isVideo) "▶ ${entry.name}" else entry.name,
+                            entry.name,
                             style = GalleryType.Caption.copy(color = Color.White),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1954,7 +2085,7 @@ private fun VaultScreen(
             Modifier.fillMaxSize().padding(12.dp),
             contentAlignment = Alignment.TopEnd
         ) {
-            ActionButton("Lock") { unlocked = false; viewing = null }
+            ActionButton("Lock", iconRes = R.drawable.ic_lock) { unlocked = false; viewing = null }
         }
     }
 
@@ -1977,11 +2108,11 @@ private fun VaultScreen(
                     Modifier
                         .fillMaxWidth()
                         .background(GalleryColors.Surface)
-                        .navigationBarsPadding()
+                        .bottomBarInsets()
                         .padding(10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    ActionButton("Restore") {
+                    ActionButton("Restore", iconRes = R.drawable.ic_archive) {
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
                                 val bytes = vault.readBytes(entry)
@@ -1999,7 +2130,7 @@ private fun VaultScreen(
                             } else onNotice("Restore failed")
                         }
                     }
-                    ActionButton("Delete", color = GalleryColors.Danger) {
+                    ActionButton("Delete", color = GalleryColors.Danger, iconRes = R.drawable.ic_trash) {
                         scope.launch {
                             withContext(Dispatchers.IO) { vault.remove(entry) }
                             viewing = null
@@ -2007,7 +2138,7 @@ private fun VaultScreen(
                             onNotice("Deleted from vault")
                         }
                     }
-                    ActionButton("Close") { viewing = null }
+                    ActionButton("Close", iconRes = R.drawable.ic_x) { viewing = null }
                 }
             }
         }
@@ -2043,10 +2174,17 @@ private fun VaultThumbnail(
             modifier.background(GalleryColors.SurfacePressed),
             contentAlignment = Alignment.Center
         ) {
-            BasicText(
-                if (entry.isVideo) "▶ Video" else "🔒",
-                style = GalleryType.Caption
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                GalleryIcon(
+                    if (entry.isVideo) R.drawable.ic_video else R.drawable.ic_lock,
+                    contentDescription = if (entry.isVideo) "Video" else "Locked",
+                    tint = GalleryColors.TextSecondary,
+                    size = 28.dp
+                )
+                if (entry.isVideo) {
+                    BasicText("Video", style = GalleryType.Caption)
+                }
+            }
         }
     }
 }
@@ -2108,8 +2246,18 @@ private fun loadBitmap(context: Context, uri: Uri, maxDimension: Int): Bitmap? =
 
 @Composable
 private fun EmptyMessage(text: String) {
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        BasicText(text, style = GalleryType.Body.copy(textAlign = TextAlign.Center))
+    Box(
+        Modifier.fillMaxSize().screenInsets().padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            GalleryIcon(
+                R.drawable.ic_image, contentDescription = null,
+                tint = GalleryColors.TextSecondary, size = 40.dp
+            )
+            Spacer(Modifier.height(12.dp))
+            BasicText(text, style = GalleryType.Body.copy(textAlign = TextAlign.Center))
+        }
     }
 }
 

@@ -18,6 +18,15 @@ Masonry first, folders a floating tab away. Fast. Offline. Yours.
 - **Visible controls.** Actions are labeled buttons in a bottom bar
   (Share / Favorite / Info / Delete), not mystery icons buried in overflow
   menus or long-presses.
+- **One icon library: Lucide.** All icons are [Lucide](https://lucide.dev)
+  (ISC/MIT, see `NOTICE`), vendored as vector drawables in
+  `res/drawable/ic_*.xml` — no Material icons, no icon-font dependency.
+  Icons always sit next to their text label in bars and pills; icon-only
+  is reserved for small badges (video, selection check).
+- **Edge-to-edge done right.** targetSdk 35 draws under the status and
+  navigation bars; every screen uses the shared `topBarInsets()` /
+  `bottomBarInsets()` / `screenInsets()` helpers so no title bar overlaps
+  the status bar and no bottom bar hides under the gesture bar.
 - **No ads. No account. No cloud. No subscription. All features free.**
   The app doesn't even request the INTERNET permission.
 - **Fast and local.** MediaStore queries + downscaled thumbnails, nothing
@@ -148,4 +157,4 @@ release APK locally.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Lucide icons: ISC/MIT — see [NOTICE](NOTICE).
