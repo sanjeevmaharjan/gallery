@@ -118,7 +118,7 @@ object MediaRepository {
             val args = Bundle().apply {
                 putInt(
                     MediaStore.QUERY_ARG_MATCH_TRASHED,
-                    MediaStore.QUERY_MATCH_ONLY
+                    MediaStore.MATCH_ONLY
                 )
                 putStringArray(
                     android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
