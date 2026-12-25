@@ -207,7 +207,14 @@ object MediaActions {
     fun readLatLong(context: Context, item: MediaItem): GeoPoint? {
         if (item.isVideo) return null
         return runCatching {
-            context.contentResolver.openInputStream(item.uri)?.use { input ->
+            // Without setRequireOriginal, Android redacts GPS EXIF
+            // even when ACCESS_MEDIA_LOCATION is granted.
+            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.setRequireOriginal(item.uri)
+            } else {
+                item.uri
+            }
+            context.contentResolver.openInputStream(uri)?.use { input ->
                 ExifInterface(input).latLong?.let { (lat, lon) ->
                     GeoPoint(lat, lon)
                 }

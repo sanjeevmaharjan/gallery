@@ -158,10 +158,17 @@ fun tileTopLeftScreen(
     widthPx: Float,
     heightPx: Float
 ): Pair<Float, Float> {
-    val center = worldPixel(centerLatitude, centerLongitude, zoom)
+    // Tile origin and center must be in the same pixel space: use
+    // integer tile-zoom world pixels, scaled to screen by size/256.
+    val center = worldPixel(
+        centerLatitude, centerLongitude, tile.zoom.toDouble()
+    )
     val size = tileDisplaySizePx(zoom)
-    val left = widthPx / 2.0 + tile.x * size - center.x
-    val top = heightPx / 2.0 + tile.y * size - center.y
+    val scale = size / MAP_TILE_SIZE_PX
+    val left = widthPx / 2.0 +
+        (tile.x * MAP_TILE_SIZE_PX - center.x) * scale
+    val top = heightPx / 2.0 +
+        (tile.y * MAP_TILE_SIZE_PX - center.y) * scale
     return left.toFloat() to top.toFloat()
 }
 
