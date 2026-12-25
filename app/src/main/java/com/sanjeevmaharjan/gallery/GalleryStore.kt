@@ -10,7 +10,8 @@ import javax.crypto.spec.PBEKeySpec
 
 /**
  * Local-only persistence (SharedPreferences): favorite URIs, hidden folder
- * ids, and the vault PIN verifier (PBKDF2 hash + salt — never the PIN).
+ * ids, user settings, and the vault PIN verifier (PBKDF2 hash + salt —
+ * never the PIN).
  * Nothing here leaves the device.
  */
 class GalleryStore(context: Context) {
@@ -26,6 +27,23 @@ class GalleryStore(context: Context) {
             .mapNotNull { it.toLongOrNull() }.toSet()
         set(value) = prefs.edit()
             .putStringSet(KEY_HIDDEN, value.map { it.toString() }.toSet()).apply()
+
+    /** User settings (see GallerySettings); defaults when unset. */
+    var settings: GallerySettings
+        get() = GallerySettings.fromMap(
+            GallerySettings.ALL_KEYS.associateWith { prefs.getString(it, null) }
+        )
+        set(value) {
+            val editor = prefs.edit()
+            value.toMap().forEach { (key, v) -> editor.putString(key, v) }
+            editor.apply()
+        }
+
+    fun resetSettings() {
+        val editor = prefs.edit()
+        GallerySettings.ALL_KEYS.forEach { editor.remove(it) }
+        editor.apply()
+    }
 
     val hasVaultPin: Boolean get() = prefs.contains(KEY_PIN_HASH)
 

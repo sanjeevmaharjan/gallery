@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.MediaStore
 
 /** One photo or video from MediaStore. */
@@ -66,7 +67,30 @@ object MediaRepository {
         return items.sortedByDescending { it.dateTakenMillis }
     }
 
-    private fun query(context: Context, collection: Uri, isVideo: Boolean): List<MediaItem> {
+    /**
+     * Trashed items (Android 11+ MediaStore trash). Empty below API 30,
+     * where the system has no trash. Android keeps trashed items ~30 days.
+     */
+    fun loadTrashed(context: Context): List<MediaItem> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+        val items = mutableListOf<MediaItem>()
+        items += query(
+            context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            isVideo = false, trashedOnly = true
+        )
+        items += query(
+            context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            isVideo = true, trashedOnly = true
+        )
+        return items.sortedByDescending { it.dateTakenMillis }
+    }
+
+    private fun query(
+        context: Context,
+        collection: Uri,
+        isVideo: Boolean,
+        trashedOnly: Boolean = false
+    ): List<MediaItem> {
         val projection = mutableListOf(
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DISPLAY_NAME,
@@ -87,8 +111,35 @@ object MediaRepository {
         val sortOrder = "${MediaStore.MediaColumns.DATE_TAKEN} DESC"
         val result = mutableListOf<MediaItem>()
 
-        context.contentResolver.query(collection, projection.toTypedArray(), null, null, sortOrder)
-            ?.use { cursor ->
+        val cursor = if (trashedOnly &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+            // QUERY_ARG_MATCH_TRASHED needs the Bundle query overload.
+            val args = Bundle().apply {
+                putInt(
+                    MediaStore.QUERY_ARG_MATCH_TRASHED,
+                    MediaStore.MATCH_ONLY
+                )
+                putStringArray(
+                    android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                    arrayOf(MediaStore.MediaColumns.DATE_TAKEN)
+                )
+                putInt(
+                    android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION,
+                    android.content.ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
+                )
+            }
+            runCatching {
+                context.contentResolver.query(
+                    collection, projection.toTypedArray(), args, null
+                )
+            }.getOrNull()
+        } else {
+            context.contentResolver.query(
+                collection, projection.toTypedArray(), null, null, sortOrder
+            )
+        }
+        cursor?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                 val bucketIdCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_ID)
