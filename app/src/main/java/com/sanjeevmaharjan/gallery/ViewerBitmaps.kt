@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.CancellationException
@@ -87,6 +88,31 @@ fun viewerSampleSize(
 }
 
 /**
+ * Is [bitmapWidth]x[bitmapHeight] a real full decode of a
+ * [sourceWidth]x[sourceHeight] photo under [cap], rather than a
+ * small cached thumbnail? Expected size is the source sampled by
+ * [viewerSampleSize]; accept within 10% of that (decoder rounding).
+ * Pure, unit-tested. Regression: 283x504 for a 2268x4032 photo
+ * (exactly 1/8) is a thumbnail, not a full decode.
+ */
+fun viewerBitmapIsFullDecode(
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    sourceWidth: Int,
+    sourceHeight: Int,
+    cap: ViewerDecodeCap
+): Boolean {
+    if (bitmapWidth <= 0 || bitmapHeight <= 0) return false
+    if (sourceWidth <= 0 || sourceHeight <= 0) {
+        // Unknown source: only trust bitmaps near the cap.
+        return maxOf(bitmapWidth, bitmapHeight) >= cap.maxDimension / 2
+    }
+    val sample = viewerSampleSize(sourceWidth, sourceHeight, cap)
+    val expectedMax = maxOf(sourceWidth, sourceHeight) / sample
+    return maxOf(bitmapWidth, bitmapHeight) >= expectedMax * 9 / 10
+}
+
+/**
  * Keys to evict from the viewer bitmap cache: keep the [keep] most
  * recent entries (current + neighbors), evict the rest oldest-first.
  * [keysOldestFirst] is insertion/access order. Pure, unit-tested.
@@ -118,6 +144,11 @@ object ViewerBitmapCache {
     }
 
     @Synchronized
+    fun remove(key: String) {
+        entries.remove(key)
+    }
+
+    @Synchronized
     fun clear() = entries.clear()
 }
 
@@ -140,7 +171,22 @@ suspend fun loadViewerBitmap(
     isCurrent: Boolean
 ): Bitmap? {
     val key = item.thumbnailKey(cap.maxDimension)
-    ViewerBitmapCache.get(key)?.let { return it }
+    ViewerBitmapCache.get(key)?.let { cached ->
+        if (viewerBitmapIsFullDecode(
+                cached.width, cached.height, item.width, item.height, cap
+            )
+        ) {
+            return cached
+        }
+        // Poisoned entry: a tiny thumbnail fallback cached as sharp.
+        Log.w(
+            "GalleryViewer",
+            "evicting tiny cached bitmap ${item.name}: " +
+                "${cached.width}x${cached.height} " +
+                "source=${item.width}x${item.height}"
+        )
+        ViewerBitmapCache.remove(key)
+    }
     val semaphore =
         if (isCurrent) currentDecodeSemaphore else neighborDecodeSemaphore
     // NonCancellable: the pager flips isCurrent during settle, which
@@ -150,9 +196,13 @@ suspend fun loadViewerBitmap(
     // the photo then stays on the blurry preview.
     return withContext(NonCancellable) {
         semaphore.withPermit {
-            ViewerBitmapCache.get(key)?.let { return@withPermit it }
+            ViewerBitmapCache.get(key)?.takeIf {
+                viewerBitmapIsFullDecode(
+                    it.width, it.height, item.width, item.height, cap
+                )
+            }?.let { return@withPermit it }
             val bitmap = withContext(Dispatchers.IO) {
-                decodeViewerBitmap(context.applicationContext, item.uri, cap)
+                decodeViewerBitmap(context.applicationContext, item, cap)
             }
             if (bitmap != null) {
                 ViewerBitmapCache.put(key, bitmap)
@@ -171,73 +221,188 @@ suspend fun loadViewerBitmap(
 
 private fun decodeViewerBitmap(
     context: Context,
-    uri: Uri,
+    item: MediaItem,
     cap: ViewerDecodeCap
 ): Bitmap? {
-    // Retry ladder: full cap, then half cap (OOM / decoder limits),
-    // then the old MediaStore thumbnail as last resort.
-    var attemptCap = cap
-    repeat(2) {
+    // Strategy ladder. A plain openInputStream decode was failing
+    // silently on device and the loadThumbnail fallback returned a
+    // 1/8-size cached thumbnail that got labeled "full decode".
+    // File-descriptor decoding is seekable and more reliable for
+    // MediaStore URIs; setRequireOriginal gives unredacted bytes
+    // (needs ACCESS_MEDIA_LOCATION, may throw — then plain URI).
+    // Every failure is logged; tiny results are rejected, never
+    // accepted as sharp.
+    val uris = mutableListOf<Pair<String, Uri>>()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         try {
-            decodeOriginal(context, uri, attemptCap)?.let { return it }
-        } catch (e: OutOfMemoryError) {
-            // Fall through to the smaller attempt.
-        } catch (e: CancellationException) {
-            throw e
+            uris += "requireOriginal" to
+                MediaStore.setRequireOriginal(item.uri)
         } catch (e: Exception) {
-            // Corrupt/unsupported (some HEIC/RAW): try smaller, then
-            // loadThumbnail below, which handles more formats.
+            Log.w(
+                "GalleryViewer",
+                "setRequireOriginal failed ${item.name}: " +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            )
+        }
+    }
+    uris += "plain" to item.uri
+
+    var attemptCap = cap
+    repeat(2) { attempt ->
+        for ((uriName, uri) in uris) {
+            for (useFd in listOf(true, false)) {
+                val strategy = "$uriName/${if (useFd) "fd" else "stream"}"
+                try {
+                    val bitmap = decodeOriginal(
+                        context, item, uri, attemptCap, useFd, strategy
+                    )
+                    if (bitmap != null) {
+                        if (viewerBitmapIsFullDecode(
+                                bitmap.width, bitmap.height,
+                                item.width, item.height, attemptCap
+                            )
+                        ) {
+                            Log.d(
+                                "GalleryViewer",
+                                "decoded ${item.name} via $strategy " +
+                                    "attempt=$attempt: " +
+                                    "${bitmap.width}x${bitmap.height}"
+                            )
+                            return bitmap
+                        }
+                        Log.w(
+                            "GalleryViewer",
+                            "rejecting tiny decode ${item.name} via " +
+                                "$strategy: ${bitmap.width}x" +
+                                "${bitmap.height} source=" +
+                                "${item.width}x${item.height}"
+                        )
+                    }
+                } catch (e: OutOfMemoryError) {
+                    Log.w(
+                        "GalleryViewer",
+                        "OOM ${item.name} via $strategy " +
+                            "cap=${attemptCap.maxDimension}"
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(
+                        "GalleryViewer",
+                        "decode failed ${item.name} via $strategy: " +
+                            "${e.javaClass.simpleName}: ${e.message}"
+                    )
+                }
+            }
         }
         attemptCap = ViewerDecodeCap(
             (attemptCap.maxDimension / 2).coerceAtLeast(720),
             (attemptCap.maxPixels / 4).coerceAtLeast(1_000_000L)
         )
     }
-    return try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.contentResolver.loadThumbnail(
-                uri, Size(cap.maxDimension, cap.maxDimension), null
+    // Last resort: MediaStore thumbnail, but only if it is actually
+    // near full size. A tiny thumbnail must not masquerade as sharp;
+    // returning null keeps the (larger) preview and honest info.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        try {
+            val thumb = context.contentResolver.loadThumbnail(
+                item.uri, Size(cap.maxDimension, cap.maxDimension), null
             )
-        } else {
-            null
+            Log.w(
+                "GalleryViewer",
+                "loadThumbnail fallback ${item.name}: " +
+                    "${thumb.width}x${thumb.height} source=" +
+                    "${item.width}x${item.height}"
+            )
+            if (viewerBitmapIsFullDecode(
+                    thumb.width, thumb.height,
+                    item.width, item.height, cap
+                )
+            ) {
+                return thumb
+            }
+        } catch (e: Exception) {
+            Log.w(
+                "GalleryViewer",
+                "loadThumbnail failed ${item.name}: " +
+                    "${e.javaClass.simpleName}: ${e.message}"
+            )
+        } catch (e: OutOfMemoryError) {
+            Log.w("GalleryViewer", "loadThumbnail OOM ${item.name}")
         }
-    } catch (e: Exception) {
-        null
-    } catch (e: OutOfMemoryError) {
-        null
     }
+    return null
 }
 
 private fun decodeOriginal(
     context: Context,
+    item: MediaItem,
     uri: Uri,
-    cap: ViewerDecodeCap
+    cap: ViewerDecodeCap,
+    useFd: Boolean,
+    strategy: String
 ): Bitmap? {
     val resolver = context.contentResolver
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, bounds)
-    } ?: return null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
+    fun decodeWith(options: BitmapFactory.Options): Bitmap? =
+        if (useFd) {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                BitmapFactory.decodeFileDescriptor(
+                    afd.fileDescriptor, null, options
+                )
+            }
+        } else {
+            resolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, options)
+            }
+        }
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    decodeWith(bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        Log.w(
+            "GalleryViewer",
+            "bounds failed ${item.name} via $strategy: " +
+                "${bounds.outWidth}x${bounds.outHeight} " +
+                "mime=${bounds.outMimeType}"
+        )
+        return null
+    }
+    val sample = viewerSampleSize(bounds.outWidth, bounds.outHeight, cap)
     val options = BitmapFactory.Options().apply {
-        inSampleSize = viewerSampleSize(bounds.outWidth, bounds.outHeight, cap)
-        // HARDWARE bitmaps cannot be read back / transformed by Matrix
-        // on all paths; ARGB_8888 is the safe viewer config.
+        inSampleSize = sample
         inPreferredConfig = Bitmap.Config.ARGB_8888
     }
-    val decoded = resolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, options)
-    } ?: return null
+    val decoded = decodeWith(options)
+    if (decoded == null) {
+        Log.w(
+            "GalleryViewer",
+            "decode returned null ${item.name} via $strategy: " +
+                "bounds=${bounds.outWidth}x${bounds.outHeight} " +
+                "sample=$sample cap=${cap.maxDimension}"
+        )
+        return null
+    }
+    Log.d(
+        "GalleryViewer",
+        "bounds ${item.name} via $strategy: " +
+            "${bounds.outWidth}x${bounds.outHeight} sample=$sample " +
+            "decoded=${decoded.width}x${decoded.height}"
+    )
 
     val orientation = try {
-        resolver.openInputStream(uri)?.use {
+        resolver.openInputStream(item.uri)?.use {
             ExifInterface(it).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
                 ExifInterface.ORIENTATION_NORMAL
             )
         } ?: ExifInterface.ORIENTATION_NORMAL
     } catch (e: Exception) {
+        Log.w(
+            "GalleryViewer",
+            "EXIF orientation failed ${item.name}: " +
+                "${e.javaClass.simpleName}: ${e.message}"
+        )
         ExifInterface.ORIENTATION_NORMAL
     }
     return applyExifOrientation(decoded, orientation)

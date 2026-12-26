@@ -2300,10 +2300,19 @@ private fun ZoomableImage(
             if (attempt < 3) kotlinx.coroutines.delay(300L * attempt)
         }
     }
-    val bitmap = sharp ?: preview
-    LaunchedEffect(bitmap, isCurrent) {
+    // Never let a tiny "sharp" bitmap replace a larger preview, and
+    // only label it full decode when its dimensions prove it.
+    val sharpIsFull = sharp?.let {
+        viewerBitmapIsFullDecode(
+            it.width, it.height, item.width, item.height,
+            viewerDecodeCap(screenMaxPx, true, 1f)
+        )
+    } == true
+    val bitmap = listOfNotNull(sharp, preview)
+        .maxByOrNull { it.width.toLong() * it.height }
+    LaunchedEffect(bitmap, isCurrent, sharpIsFull) {
         if (isCurrent && bitmap != null) {
-            onBitmapDisplayed(bitmap.width, bitmap.height, sharp != null)
+            onBitmapDisplayed(bitmap.width, bitmap.height, sharpIsFull)
         }
     }
 

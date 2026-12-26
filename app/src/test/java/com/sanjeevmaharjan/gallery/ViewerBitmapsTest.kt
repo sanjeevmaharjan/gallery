@@ -58,6 +58,30 @@ class ViewerBitmapsTest {
     }
 
     @Test
+    fun `exact regression photo samples by one and tiny thumb rejected`() {
+        // User screenshot: 2268x4032 photo, cap 4096/16MP.
+        val cap = ViewerDecodeCap(4096, 16_000_000L)
+        assertEquals(1, viewerSampleSize(2268, 4032, cap))
+        // 283x504 (exactly 1/8) is a thumbnail, not a full decode.
+        assertFalse(
+            viewerBitmapIsFullDecode(283, 504, 2268, 4032, cap)
+        )
+        assertTrue(
+            viewerBitmapIsFullDecode(2268, 4032, 2268, 4032, cap)
+        )
+        // Neighbor cap legitimately samples by 2.
+        val neighbor = ViewerDecodeCap(2424, 8_000_000L)
+        assertEquals(2, viewerSampleSize(2268, 4032, neighbor))
+        assertTrue(
+            viewerBitmapIsFullDecode(1134, 2016, 2268, 4032, neighbor)
+        )
+        // Genuinely small source at native size is a full decode.
+        assertTrue(viewerBitmapIsFullDecode(283, 504, 283, 504, cap))
+        // Unknown source: tiny bitmap not trusted.
+        assertFalse(viewerBitmapIsFullDecode(283, 504, 0, 0, cap))
+    }
+
+    @Test
     fun `viewer cache evicts oldest beyond keep count`() {
         assertEquals(
             emptyList<String>(),
