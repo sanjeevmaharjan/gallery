@@ -60,6 +60,46 @@ class GalleryLogicTest {
     }
 
     @Test
+    fun `viewer sequence follows masonry reading order for every sort`() {
+        val items = listOf(
+            item(1, "a.jpg", date = 100, size = 5),
+            item(2, "b.jpg", date = 300, size = 50),
+            item(3, "c.jpg", date = 200, size = 20)
+        )
+        // Default: reads oldest (top) -> newest (bottom).
+        val feed = sortForMasonry(items, SortOption.DATE_NEWEST_AT_BOTTOM)
+        // Tapping newest (feed index 0, bottom of grid) opens last;
+        // swipe-left neighbor before it is the next-older photo.
+        val (seq, start) = viewerSequence(feed, 0, reverseLayout = true)
+        assertEquals(listOf(1L, 3L, 2L), seq.map { it.id })
+        assertEquals(2, start)
+        assertEquals(2L, seq[start].id)
+        // Tapping oldest (feed last, top) opens first.
+        val (seq2, start2) = viewerSequence(
+            feed, feed.lastIndex, reverseLayout = true
+        )
+        assertEquals(0, start2)
+        assertEquals(1L, seq2[start2].id)
+        // Name sort reads A -> Z in the viewer too.
+        val nameFeed = sortForMasonry(items, SortOption.NAME_A_TO_Z)
+        val (nameSeq, _) = viewerSequence(nameFeed, 0, reverseLayout = true)
+        assertEquals(
+            listOf("a.jpg", "b.jpg", "c.jpg"), nameSeq.map { it.name }
+        )
+    }
+
+    @Test
+    fun `viewer sequence passes non-reversed grids through unchanged`() {
+        val items = listOf(item(1, "a"), item(2, "b"), item(3, "c"))
+        val (seq, start) = viewerSequence(items, 1, reverseLayout = false)
+        assertEquals(listOf(1L, 2L, 3L), seq.map { it.id })
+        assertEquals(1, start)
+        // Out-of-range taps clamp instead of crashing.
+        assertEquals(2, viewerSequence(items, 99, false).second)
+        assertEquals(0, viewerSequence(emptyList(), 0, true).second)
+    }
+
+    @Test
     fun `search matches name and folder case-insensitively`() {
         val items = listOf(
             item(1, "IMG_cat.jpg"),
