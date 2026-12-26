@@ -490,7 +490,12 @@ fun GalleryApp(
                 } else "No photos or videos found on this device.",
                 onToggleSelect = { selection = toggleSelection(selection, it.key()) },
                 onOpen = { index ->
-                    screen = Screen.Viewer(visibleItems, index, back = Screen.Photos)
+                    // Masonry feed order is reversed vs visual reading
+                    // order; viewer must follow reading order.
+                    val (items, start) = viewerSequence(
+                        visibleItems, index, reverseLayout = true
+                    )
+                    screen = Screen.Viewer(items, start, back = Screen.Photos)
                 },
                 onDensityChange = {
                     updateSettings(settings.copy(gridDensity = it))
@@ -516,8 +521,11 @@ fun GalleryApp(
                             selection = toggleSelection(selection, it.key())
                         },
                         onOpen = { index ->
+                            val (items, start) = viewerSequence(
+                                favoriteItems, index, reverseLayout = true
+                            )
                             screen = Screen.Viewer(
-                                favoriteItems, index, back = Screen.Favorites
+                                items, start, back = Screen.Favorites
                             )
                         },
                         onDensityChange = {

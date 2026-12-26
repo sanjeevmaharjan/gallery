@@ -30,6 +30,31 @@ fun sortForMasonry(items: List<MediaItem>, option: SortOption): List<MediaItem> 
             items.sortedByDescending { it.sizeBytes }
     }
 
+/**
+ * Viewer sequence for a grid tap: the items in the grid's visual
+ * reading order (top-to-bottom, left-to-right) plus the tapped item's
+ * index in that order, so swipe-left = next item in reading order and
+ * the "X of Y" counter matches the grid position.
+ *
+ * The masonry uses reverseLayout, so its feed list is the reverse of
+ * reading order; handing the feed list straight to the viewer made
+ * swiping run backwards through the grid. Non-reversed grids (folder
+ * grid, map cluster row) pass through unchanged.
+ */
+fun viewerSequence(
+    gridItems: List<MediaItem>,
+    tappedIndex: Int,
+    reverseLayout: Boolean
+): Pair<List<MediaItem>, Int> {
+    if (gridItems.isEmpty()) return gridItems to 0
+    val index = tappedIndex.coerceIn(0, gridItems.lastIndex)
+    return if (reverseLayout) {
+        gridItems.reversed() to (gridItems.lastIndex - index)
+    } else {
+        gridItems to index
+    }
+}
+
 /** Case-insensitive match on file name or folder name. Blank query = all. */
 fun filterBySearch(items: List<MediaItem>, query: String): List<MediaItem> {
     val q = query.trim().lowercase()
