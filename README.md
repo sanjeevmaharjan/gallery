@@ -210,35 +210,18 @@ Still open:
 
 - [ ] Biometric vault unlock (PIN only today)
 - [ ] Free-form crop handles and filters in the editor
-- [ ] Signed release APK/AAB published from CI (needs your keystore +
-      secrets and a workflow update — see "Release signing")
+- [x] Signed release setup (Gradle config + docs/RELEASING.md; needs
+      your keystore, repo secrets, and workflow paste — one-time)
 
-## Release signing
+## Release signing / installing
 
-No key material is committed. The release signing config reads, in order,
-environment variables or a gitignored `keystore.properties` at the repo root:
-
-```
-GALLERY_KEYSTORE_PATH=/path/to/gallery.jks
-GALLERY_KEYSTORE_PASSWORD=…
-GALLERY_KEY_ALIAS=…
-GALLERY_KEY_PASSWORD=…
-```
-
-Create a keystore once (keep it backed up — losing it means you cannot
-update an installed release build):
-
-```sh
-keytool -genkeypair -v -keystore gallery.jks -alias gallery \
-  -keyalg RSA -keysize 2048 -validity 10000
-```
-
-For CI, add repo secrets `GALLERY_KEYSTORE_BASE64` (base64 of the .jks),
-`GALLERY_KEYSTORE_PASSWORD`, `GALLERY_KEY_ALIAS`, `GALLERY_KEY_PASSWORD`,
-and extend `.github/workflows/android.yml` with a release job (exact YAML
-was included in the roadmap-features PR description). Until then CI builds
-the debug APK only, and `./gradlew assembleRelease` produces an unsigned
-release APK locally.
+Debug CI APKs use an ephemeral debug key, so updates can force an
+uninstall that wipes favorites/vault/settings. For a stable signed
+release with in-place updates (and Obtainium tracking via GitHub
+Releases), follow [docs/RELEASING.md](docs/RELEASING.md): generate a
+keystore once, add four repo secrets, paste the provided workflow, then
+tag `v*` to publish. First signed install requires uninstalling the
+debug build once — do it before relying on favorites/vault.
 
 ## Tech
 

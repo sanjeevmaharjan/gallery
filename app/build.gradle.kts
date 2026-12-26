@@ -15,13 +15,22 @@ android {
         applicationId = "com.sanjeevmaharjan.gallery"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        // Bump BOTH for every release: versionCode must increase
+        // monotonically or Android refuses the update. CI may override
+        // versionCode via GALLERY_VERSION_CODE (must still increase).
+        versionCode = System.getenv("GALLERY_VERSION_CODE")
+            ?.toIntOrNull() ?: 5
+        versionName = "0.5.0"
     }
 
     // Release signing: credentials come from environment variables (CI
-    // secrets) or a local, gitignored keystore.properties. No key material
-    // is committed. Without them, release builds stay unsigned.
+    // secrets) or a local, gitignored keystore.properties at repo root:
+    //   GALLERY_KEYSTORE_PATH, GALLERY_KEYSTORE_PASSWORD,
+    //   GALLERY_KEY_ALIAS, GALLERY_KEY_PASSWORD
+    // No key material is committed. Without them, assembleRelease
+    // produces an UNSIGNED apk (installable nowhere) rather than
+    // silently falling back to the ephemeral debug key — see
+    // docs/RELEASING.md. CI release job sets the env vars from secrets.
     signingConfigs {
         create("release") {
             val propsFile = rootProject.file("keystore.properties")
@@ -46,7 +55,8 @@ android {
             if (signingConfigs.getByName("release").storeFile != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
