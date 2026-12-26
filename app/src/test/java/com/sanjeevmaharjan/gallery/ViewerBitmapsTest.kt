@@ -40,6 +40,16 @@ class ViewerBitmapsTest {
             viewerDecodeCap(1280, isCurrent = true, zoomScale = 1f)
                 .maxDimension >= 2560
         )
+        // Regression (blurry viewer): Pixel 9 screen 2424px, photo
+        // 4080x3072 must decode at sample=1 for the current photo —
+        // the old 2560 cap forced sample=2 (2040px, soft).
+        val pixelCurrent = viewerDecodeCap(2424, isCurrent = true, zoomScale = 1f)
+        assertEquals(4096, pixelCurrent.maxDimension)
+        assertEquals(1, viewerSampleSize(4080, 3072, pixelCurrent))
+        // Neighbors may sample down; they upgrade when current.
+        val pixelNeighbor =
+            viewerDecodeCap(2424, isCurrent = false, zoomScale = 1f)
+        assertEquals(2, viewerSampleSize(4080, 3072, pixelNeighbor))
         // Neighbor zoom state never upgrades a neighbor decode.
         assertEquals(
             neighbor,

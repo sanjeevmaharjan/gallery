@@ -96,6 +96,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -1876,6 +1877,11 @@ private fun ViewerScreen(
     val current = items[pagerState.currentPage]
     var showInfo by remember { mutableStateOf(false) }
     var zoomed by remember { mutableStateOf(false) }
+    // Actual bitmap on screen for the current photo (info panel shows
+    // it so sharpness is verifiable: preview vs full decode).
+    var displayedBitmap by remember(current.id) {
+        mutableStateOf<Triple<Int, Int, Boolean>?>(null)
+    }
     var chromeVisible by remember { mutableStateOf(true) }
     var showGestureHint by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
@@ -1977,6 +1983,11 @@ private fun ViewerScreen(
                 ZoomableImage(
                     item = item,
                     isCurrent = page == pagerState.currentPage,
+                    onBitmapDisplayed = { w, h, sharp ->
+                        if (page == pagerState.currentPage) {
+                            displayedBitmap = Triple(w, h, sharp)
+                        }
+                    },
                     onZoomChanged = { zoomed = it },
                     onTap = ::onTapPreview,
                     onLongPress = { showInfo = true },
@@ -1988,6 +1999,7 @@ private fun ViewerScreen(
         if (showInfo) {
             InfoPanel(
                 item = current,
+                displayedBitmap = displayedBitmap,
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(bottom = if (chromeVisible) 84.dp else 0.dp)
             )
@@ -2109,6 +2121,7 @@ private fun ViewerScreen(
 private fun InfoPanel(
     item: MediaItem,
     modifier: Modifier = Modifier,
+    displayedBitmap: Triple<Int, Int, Boolean>? = null,
     onViewOnMap: (MediaItem) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -2160,6 +2173,15 @@ private fun InfoPanel(
                 "Dimensions: ${item.width} × ${item.height} " +
                     "(${"%.1f".format(megapixels)} MP, " +
                     "aspect ${"%.2f".format(item.aspectRatio)})",
+                style = GalleryType.Caption
+            )
+        }
+        if (!item.isVideo) {
+            BasicText(
+                displayedBitmap?.let { (w, h, sharp) ->
+                    "Showing: $w × $h" +
+                        if (sharp) " (full decode)" else " (preview, loading full…)"
+                } ?: "Showing: loading…",
                 style = GalleryType.Caption
             )
         }
@@ -2216,6 +2238,8 @@ private fun InfoPanel(
 private fun ZoomableImage(
     item: MediaItem,
     isCurrent: Boolean,
+    onBitmapDisplayed: (width: Int, height: Int, sharp: Boolean) -> Unit =
+        { _, _, _ -> },
     onZoomChanged: (Boolean) -> Unit,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
@@ -2239,23 +2263,49 @@ private fun ZoomableImage(
     // neighbors, higher for current, higher still when zoomed).
     // Same Image composable + ContentScale, so the swap has no
     // flicker or layout shift.
-    val preview by rememberBitmap(item, maxDimension = 512)
-    var sharp by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    // 1024 preview: 512 was visibly blurry if the sharp swap lagged.
+    val preview by rememberBitmap(item, maxDimension = 1024)
+    var sharp by remember(item.id) {
+        mutableStateOf<Bitmap?>(
+            ViewerBitmapCache.get(
+                item.thumbnailKey(
+                    viewerDecodeCap(screenMaxPx, true, 1f).maxDimension
+                )
+            ) ?: ViewerBitmapCache.get(
+                item.thumbnailKey(
+                    viewerDecodeCap(screenMaxPx, false, 1f).maxDimension
+                )
+            )
+        )
+    }
     val zoomTier = scale > 2f
     LaunchedEffect(item.id, isCurrent, zoomTier) {
         val cap = viewerDecodeCap(screenMaxPx, isCurrent, if (zoomTier) 3f else 1f)
-        val loaded = loadViewerBitmap(context, item, cap, isCurrent)
-        if (loaded != null) {
-            val existing = sharp
-            if (existing == null ||
-                loaded.width.toLong() * loaded.height >=
-                existing.width.toLong() * existing.height
-            ) {
-                sharp = loaded
+        // Retry: a transient failure must not leave the preview up
+        // forever with no indication.
+        var attempt = 0
+        while (attempt < 3) {
+            val loaded = loadViewerBitmap(context, item, cap, isCurrent)
+            if (loaded != null) {
+                val existing = sharp
+                if (existing == null ||
+                    loaded.width.toLong() * loaded.height >=
+                    existing.width.toLong() * existing.height
+                ) {
+                    sharp = loaded
+                }
+                break
             }
+            attempt++
+            if (attempt < 3) kotlinx.coroutines.delay(300L * attempt)
         }
     }
     val bitmap = sharp ?: preview
+    LaunchedEffect(bitmap, isCurrent) {
+        if (isCurrent && bitmap != null) {
+            onBitmapDisplayed(bitmap.width, bitmap.height, sharp != null)
+        }
+    }
 
     // Only the visible page controls pager scrolling (adjacent pages
     // are composed too and would otherwise report their state).
@@ -2318,14 +2368,25 @@ private fun ZoomableImage(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
+                // Default FilterQuality.Low downscales a 12MP bitmap
+                // to screen size with poor filtering = blurry.
+                // High is the sharp downscale; cost is one image.
+                filterQuality = FilterQuality.High,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offset.x,
-                        translationY = offset.y + dragDownY,
-                        alpha = 1f - (dragDownY / 900f).coerceIn(0f, 0.45f)
+                    .then(
+                        // No layer at rest: an identity graphicsLayer
+                        // forces an extra resampling pass at scale 1.
+                        if (scale > 1f || dragDownY > 0f) {
+                            Modifier.graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y + dragDownY,
+                                alpha = 1f -
+                                    (dragDownY / 900f).coerceIn(0f, 0.45f)
+                            )
+                        } else Modifier
                     )
             )
         } else {

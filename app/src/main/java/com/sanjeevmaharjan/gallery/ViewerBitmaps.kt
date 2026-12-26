@@ -9,9 +9,9 @@ import android.os.Build
 import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.CancellationException
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -55,7 +55,11 @@ fun viewerDecodeCap(
         isCurrent && zoomScale > 2f ->
             ViewerDecodeCap(maxOf(screen * 2, 4096).coerceAtMost(6144), 25_000_000L)
         isCurrent ->
-            ViewerDecodeCap(maxOf(screen, 2560).coerceAtMost(4096), 16_000_000L)
+            // Always 4096: a 4080x3072 Pixel photo must decode at
+            // sample=1 (true full resolution). The old screen-based
+            // cap (2560 on Pixel 9) forced sample=2 -> 2040px wide,
+            // visibly soft full-screen.
+            ViewerDecodeCap(4096, 16_000_000L)
         else ->
             ViewerDecodeCap(screen.coerceAtMost(2560), 8_000_000L)
     }
@@ -125,9 +129,9 @@ private val neighborDecodeSemaphore = Semaphore(1)
 /**
  * Decode [item] at [cap], through [ViewerBitmapCache]. Returns null
  * only when every strategy fails (caller keeps the preview).
- * Cancellation is honored between stages; the blocking decode itself
- * cannot be interrupted, so a superseded result is discarded instead
- * of cached/displayed.
+ * The decode runs NonCancellable and always caches its result: pager
+ * settle flips isCurrent and cancels the caller mid-decode, and a
+ * discarded result left the photo stuck on the blurry preview.
  */
 suspend fun loadViewerBitmap(
     context: Context,
@@ -139,17 +143,28 @@ suspend fun loadViewerBitmap(
     ViewerBitmapCache.get(key)?.let { return it }
     val semaphore =
         if (isCurrent) currentDecodeSemaphore else neighborDecodeSemaphore
-    return semaphore.withPermit {
-        ViewerBitmapCache.get(key)?.let { return@withPermit it }
-        if (!currentCoroutineContext().isActive) return@withPermit null
-        val bitmap = withContext(Dispatchers.IO) {
-            decodeViewerBitmap(context.applicationContext, item.uri, cap)
-        }
-        if (bitmap != null && currentCoroutineContext().isActive) {
-            ViewerBitmapCache.put(key, bitmap)
+    // NonCancellable: the pager flips isCurrent during settle, which
+    // cancels the loading effect mid-decode. The decode must still
+    // finish and cache, or the sharp bitmap is discarded and the
+    // retry queues behind a decode whose result was thrown away —
+    // the photo then stays on the blurry preview.
+    return withContext(NonCancellable) {
+        semaphore.withPermit {
+            ViewerBitmapCache.get(key)?.let { return@withPermit it }
+            val bitmap = withContext(Dispatchers.IO) {
+                decodeViewerBitmap(context.applicationContext, item.uri, cap)
+            }
+            if (bitmap != null) {
+                ViewerBitmapCache.put(key, bitmap)
+                Log.d(
+                    "GalleryViewer",
+                    "sharp ${item.name}: ${bitmap.width}x${bitmap.height} " +
+                        "cap=${cap.maxDimension} current=$isCurrent"
+                )
+            } else {
+                Log.d("GalleryViewer", "sharp decode failed: ${item.name}")
+            }
             bitmap
-        } else {
-            null
         }
     }
 }
