@@ -217,6 +217,33 @@ fun viewerVerticalSwipeAction(
     else -> ViewerSwipeAction.NONE
 }
 
+/**
+ * Pager snap threshold: fraction of a page a drag must cover (without
+ * fling velocity) to change page. Compose's default is 0.5, so a
+ * quick short swipe that stops before halfway snapped back and felt
+ * like "next/prev sometimes does nothing". 0.18 makes short deliberate
+ * swipes page while still ignoring accidental nudges.
+ */
+const val VIEWER_PAGER_SNAP_THRESHOLD = 0.18f
+
+/**
+ * Direction arbitration for the viewer's vertical (info/close) drag:
+ * it may only claim the gesture when movement is clearly vertical.
+ * Diagonal quick swipes used to be claimed by the vertical detector,
+ * starving the pager. Returns true when the vertical drag owns it.
+ */
+fun viewerDragIsVertical(totalDragX: Float, totalDragY: Float): Boolean =
+    kotlin.math.abs(totalDragY) > kotlin.math.abs(totalDragX) * 1.4f
+
+/**
+ * Pinching back to near 1x snaps fully to 1x. Without this, scale
+ * could rest at e.g. 1.03, which counted as "zoomed", disabled pager
+ * scrolling, and made horizontal swipes pan a barely-zoomed photo
+ * instead of changing page.
+ */
+fun viewerSnappedScale(scale: Float): Float =
+    if (scale < 1.08f) 1f else scale
+
 // ---------------------------------------------------------------------------
 // Hide-on-scroll tab bar + immersive viewer chrome (pure, testable)
 //
